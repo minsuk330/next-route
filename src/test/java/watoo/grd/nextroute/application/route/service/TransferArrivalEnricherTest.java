@@ -1144,4 +1144,157 @@ class TransferArrivalEnricherTest {
 
         verify(regional, times(2)).start(eq(SearchRegionalArrivalService.Provider.GG), anyString(), anyString());
     }
+
+    // ── prediction-pending: 예산이 끝나 못 붙인 lane 은 NO_VEHICLE 이 아니라 PREDICTION_PENDING ──────────
+
+    private static BusPositionInfo runningBus(String vehicleId) {
+        return new BusPositionInfo(
+                vehicleId, 60, 3, 500.0, 10000.0, "0", "s1",
+                "20260606130001", "AB1234", 0, 120, "prevStop",
+                null, null, "0", "0", 1000.0, "nextStop",
+                2, "turnStop", 127.01, 37.51, "1");
+    }
+
+    /** 실시간 두 대가 이미 지나가 ML 분기로 가는 노선 하나. */
+    private void stubPassedRoute(String routeId, String stopId) {
+        props.setEnabled(true);
+        mlProps.setEnabled(true);
+        when(predictionSupport.support(routeId)).thenReturn(PredictionSupportService.Support.SUPPORTED);
+        when(stopRepo.findByStopId(stopId)).thenReturn(Optional.of(busStop(stopId)));
+        when(routeRepo.findByRouteId(routeId)).thenReturn(Optional.of(busRoute(routeId, "360")));
+        when(routeStopRepo.findByRouteIdAndStopId(routeId, stopId))
+                .thenReturn(List.of(routeStop(routeId, stopId, 5)));
+        when(busPort.getArrInfoByStop(stopId, routeId, 5))
+                .thenReturn(arrOk(List.of(arrivalInfo(routeId, "20260606125500", 60, 60))));
+    }
+
+    @Test
+    void TC_ML_이_예산을_다_쓰고_실패_유효차량_있으면_PREDICTION_PENDING_정류장_순번_실음() {
+        // ML 호출 중에 예산이 끝난다(시간 초과) — 호출 뒤 시계가 2초 뒤
+        java.util.concurrent.atomic.AtomicBoolean late = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.time.Clock lateClock = mock(java.time.Clock.class);
+        when(lateClock.instant()).thenAnswer(inv -> late.get() ? NOW.plusSeconds(2) : NOW);
+        TransferArrivalEnricher lateEnricher = new TransferArrivalEnricher(
+                props, mlProps, busPort, mlPort, resolver, featureBuilder, predictionSupport, lateClock, null);
+        stubPassedRoute("100100360", "1111");
+        when(busPort.getBusPosByRtid("100100360")).thenReturn(posOk(List.of(runningBus("veh1"))));
+        when(mlPort.predict(anyList())).thenAnswer(inv -> {
+            late.set(true);
+            throw new RuntimeException("ML serving call failed: request timed out");
+        });
+
+        RouteSearchResult result = lateEnricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+
+        TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
+        assertThat(ta.status()).isEqualTo(TransferArrival.Status.PREDICTION_PENDING);
+        assertThat(ta.source()).isEqualTo(TransferArrival.Source.NONE);
+        assertThat(ta.stopId()).isEqualTo("1111");
+        assertThat(ta.seq()).isEqualTo(5);
+        assertThat(ta.routeId()).isEqualTo("100100360");
+        assertThat(ta.userArrivalAt()).isEqualTo(NOW);
+        assertThat(ta.predictedArrivalAt()).isNull();
+        assertThat(ta.isBoardable()).isFalse();
+    }
+
+    @Test
+    void TC_ML_이_예산_안에서_실패하면_MODEL_UNAVAILABLE_다시_묻지_않음() {
+        stubPassedRoute("100100360", "1111");
+        when(busPort.getBusPosByRtid("100100360")).thenReturn(posOk(List.of(runningBus("veh1"))));
+        when(mlPort.predict(anyList())).thenThrow(new RuntimeException("ML serving returned 503"));
+
+        RouteSearchResult result = enricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+
+        TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
+        assertThat(ta.status()).isEqualTo(TransferArrival.Status.MODEL_UNAVAILABLE);
+        assertThat(ta.stopId()).isNull();
+    }
+
+    @Test
+    void TC_ML_정상인데_탈_차량_없으면_NO_VEHICLE_유지() {
+        stubPassedRoute("100100360", "1111");
+        when(busPort.getBusPosByRtid("100100360")).thenReturn(posOk(List.of(runningBus("veh1"))));
+        when(mlPort.predict(anyList())).thenAnswer(inv -> {
+            List<MlFeatureVector> vectors = inv.getArgument(0);
+            return vectors.stream()
+                    .map(v -> new MlPrediction(v.requestId(), MlPredictionStatus.UNSUPPORTED_ROUTE, null, "v1"))
+                    .toList();
+        });
+
+        RouteSearchResult result = enricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+
+        TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
+        assertThat(ta.status()).isEqualTo(TransferArrival.Status.NO_VEHICLE);
+        assertThat(ta.stopId()).isNull();
+        assertThat(ta.seq()).isNull();
+    }
+
+    @Test
+    void TC_운행_차량_없으면_ML_실패와_무관하게_NO_VEHICLE() {
+        stubPassedRoute("100100360", "1111");
+        when(busPort.getBusPosByRtid("100100360")).thenReturn(posOk(List.of()));
+
+        RouteSearchResult result = enricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+
+        TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
+        assertThat(ta.status()).isEqualTo(TransferArrival.Status.NO_VEHICLE);
+        verifyNoInteractions(mlPort);
+    }
+
+    @Test
+    void TC_위치_조회가_예산을_다_써서_실패하면_PREDICTION_PENDING() {
+        // 도착 조회까지는 예산 안, 그 뒤(위치 조회)부터 시계가 2초 뒤 — 위치 조회를 건너뛴다
+        java.util.concurrent.atomic.AtomicBoolean late = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.time.Clock lateClock = mock(java.time.Clock.class);
+        when(lateClock.instant()).thenAnswer(inv -> late.get() ? NOW.plusSeconds(2) : NOW);
+        TransferArrivalEnricher lateEnricher = new TransferArrivalEnricher(
+                props, mlProps, busPort, mlPort, resolver, featureBuilder, predictionSupport, lateClock, null);
+        stubPassedRoute("100100360", "1111");
+        when(busPort.getArrInfoByStop("1111", "100100360", 5)).thenAnswer(inv -> {
+            late.set(true);
+            return arrOk(List.of(arrivalInfo("100100360", "20260606125500", 60, 60)));
+        });
+
+        RouteSearchResult result = lateEnricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+
+        TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
+        assertThat(ta.status()).isEqualTo(TransferArrival.Status.PREDICTION_PENDING);
+        assertThat(ta.stopId()).isEqualTo("1111");
+        assertThat(ta.seq()).isEqualTo(5);
+        verify(busPort, never()).getBusPosByRtid(any());
+        verifyNoInteractions(mlPort);
+    }
+
+    @Test
+    void TC_위치_조회_오류는_예산_안이면_ERROR_유지() {
+        stubPassedRoute("100100360", "1111");
+        when(busPort.getBusPosByRtid("100100360")).thenReturn(BusQueryResult.error());
+
+        RouteSearchResult result = enricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+
+        TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
+        assertThat(ta.status()).isEqualTo(TransferArrival.Status.ERROR);
+        assertThat(ta.stopId()).isNull();
+    }
+
+    @Test
+    void TC_PREDICTION_PENDING_JSON_에_stopId_seq_가_나가고_다른_상태는_null() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
+        TransferArrival pending = TransferArrival.pending("100100360", 0, NOW, NOW, null, false, "1111", 5);
+        TransferArrival none = new TransferArrival("100100360", 0, TransferArrival.Source.MODEL,
+                TransferArrival.Status.NO_VEHICLE, NOW, NOW, null, null, null, null, null, null);
+
+        com.fasterxml.jackson.databind.JsonNode p = om.readTree(om.writeValueAsString(pending));
+        com.fasterxml.jackson.databind.JsonNode n = om.readTree(om.writeValueAsString(none));
+
+        assertThat(p.get("status").asText()).isEqualTo("PREDICTION_PENDING");
+        assertThat(p.get("stopId").asText()).isEqualTo("1111");
+        assertThat(p.get("seq").asInt()).isEqualTo(5);
+        assertThat(n.get("stopId").isNull()).isTrue();
+        assertThat(n.get("seq").isNull()).isTrue();
+        // 옛 스냅샷(필드 없음)도 읽힌다
+        TransferArrival old = om.readValue("{\"routeId\":\"R\",\"laneIndex\":0,\"source\":\"MODEL\",\"status\":\"NO_VEHICLE\"}",
+                TransferArrival.class);
+        assertThat(old.stopId()).isNull();
+        assertThat(old.seq()).isNull();
+    }
 }
