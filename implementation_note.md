@@ -7515,3 +7515,5 @@ VPS 컨테이너 키로 실호출. 표본 107행(12개 역: 강남·신도림·�
 - ml-serve 실패 호출의 timeout 은 3s 설정이 아니라 남은 검색 예산(`MlArrivalPredictorAdapter:83`). 실패 평균 0.26s.
 ### 검증
 - bec36d10 기준 브랜치 feat/prediction-pending: TransferArrivalEnricherTest 46(새 6), SingleTransferPredictorTest 13, TransferPredictControllerTest 7, route·journey 패키지 1777 tests 0 failures.
+
+- Opus 리뷰 6건 반영(12-10): ML 예외는 예산 0 일 때만 PENDING, 예산 안 실패 = MODEL_UNAVAILABLE(장애 때 앱 재조회 폭주 방지). reportStatus 의 PENDING 은 no-op(enrich 가 BUS_REALTIME/TIMEOUT 보고). 앱: boardable=false·음수 대기 = NO_VEHICLE(단건 예측은 탈 차 없으면 가장 이른 차를 돌려줌), 지하철 뒤 첫 버스 = APPROXIMATE, refetch dataUpdatedAt 반영, paused = failed, 채움 갱신이 당겨서 새로고침 startOver 를 지우지 않음.

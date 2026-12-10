@@ -1169,12 +1169,21 @@ class TransferArrivalEnricherTest {
     }
 
     @Test
-    void TC_ML_호출_실패_유효차량_있으면_PREDICTION_PENDING_정류장_순번_실음() {
+    void TC_ML_이_예산을_다_쓰고_실패_유효차량_있으면_PREDICTION_PENDING_정류장_순번_실음() {
+        // ML 호출 중에 예산이 끝난다(시간 초과) — 호출 뒤 시계가 2초 뒤
+        java.util.concurrent.atomic.AtomicBoolean late = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.time.Clock lateClock = mock(java.time.Clock.class);
+        when(lateClock.instant()).thenAnswer(inv -> late.get() ? NOW.plusSeconds(2) : NOW);
+        TransferArrivalEnricher lateEnricher = new TransferArrivalEnricher(
+                props, mlProps, busPort, mlPort, resolver, featureBuilder, predictionSupport, lateClock, null);
         stubPassedRoute("100100360", "1111");
         when(busPort.getBusPosByRtid("100100360")).thenReturn(posOk(List.of(runningBus("veh1"))));
-        when(mlPort.predict(anyList())).thenThrow(new RuntimeException("ML serving call failed: request timed out"));
+        when(mlPort.predict(anyList())).thenAnswer(inv -> {
+            late.set(true);
+            throw new RuntimeException("ML serving call failed: request timed out");
+        });
 
-        RouteSearchResult result = enricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+        RouteSearchResult result = lateEnricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
 
         TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
         assertThat(ta.status()).isEqualTo(TransferArrival.Status.PREDICTION_PENDING);
@@ -1185,6 +1194,19 @@ class TransferArrivalEnricherTest {
         assertThat(ta.userArrivalAt()).isEqualTo(NOW);
         assertThat(ta.predictedArrivalAt()).isNull();
         assertThat(ta.isBoardable()).isFalse();
+    }
+
+    @Test
+    void TC_ML_이_예산_안에서_실패하면_MODEL_UNAVAILABLE_다시_묻지_않음() {
+        stubPassedRoute("100100360", "1111");
+        when(busPort.getBusPosByRtid("100100360")).thenReturn(posOk(List.of(runningBus("veh1"))));
+        when(mlPort.predict(anyList())).thenThrow(new RuntimeException("ML serving returned 503"));
+
+        RouteSearchResult result = enricher.enrich(resultWith(List.of(busSubPath("1111", "100100360", "360"))), NOW);
+
+        TransferArrival ta = result.paths().get(0).subPaths().get(0).transferArrivals().get(0);
+        assertThat(ta.status()).isEqualTo(TransferArrival.Status.MODEL_UNAVAILABLE);
+        assertThat(ta.stopId()).isNull();
     }
 
     @Test

@@ -121,7 +121,8 @@ public class TransferArrivalEnricher {
     private void reportStatus(TransferArrival.Status status, RouteSearchContext searchCtx) {
         switch (status) {
             case AVAILABLE, ARRIVAL_TIME_APPROXIMATE, NO_VEHICLE, ARRIVAL_ONLY -> { }
-            case PREDICTION_PENDING -> searchCtx.degrade(SearchComponent.ML, DegradeReason.TIMEOUT);
+            // 예산이 0 일 때만 생긴다 → enrich() 가 이미 BUS_REALTIME/TIMEOUT 으로 보고한다(단계 구분은 메트릭 stage)
+            case PREDICTION_PENDING -> { }
             case DISABLED -> searchCtx.degrade(SearchComponent.BUS_REALTIME, DegradeReason.DISABLED);
             case BLOCKED -> searchCtx.degrade(SearchComponent.BUS_REALTIME, DegradeReason.BLOCKED);
             case LIMITED -> searchCtx.degrade(SearchComponent.BUS_REALTIME, DegradeReason.LIMITED);
@@ -644,8 +645,10 @@ public class TransferArrivalEnricher {
         }
 
         Map<String, MlPrediction> mlResults = new HashMap<>();
-        // 예측을 못 붙였다(예산 없음·호출 실패). 유효 차량이 있던 lane 은 NO_VEHICLE 이 아니라 PREDICTION_PENDING
+        // 예산이 끝나 예측을 못 붙였다(건너뜀·시간 초과) → 유효 차량이 있던 lane 은 PREDICTION_PENDING.
+        // 예산이 남았는데 실패(ml-serve 5xx·연결 거부) → MODEL_UNAVAILABLE. 다시 물어도 같은 답이라 앱을 부르지 않는다.
         boolean mlCut = false;
+        boolean mlFailed = false;
         if (!mlVectors.isEmpty() && mlProps.isEnabled()) {
             long remainingMs = remainingBudget.getAsLong();
             try {
@@ -658,7 +661,11 @@ public class TransferArrivalEnricher {
                     mlCut = true;
                 }
             } catch (Exception e) {
-                mlCut = true;
+                if (remainingBudget.getAsLong() <= 0) {
+                    mlCut = true;
+                } else {
+                    mlFailed = true;
+                }
                 log.warn("[TransferEnricher] ML predict failed remainingMs={}: {}", remainingMs, e.getMessage());
             }
         }
@@ -741,7 +748,7 @@ public class TransferArrivalEnricher {
                             calculatedAt, ctx.estimatedUserArrivalAt);
                 } else {
                     // ML 결과에서 가장 이른 boardable 차량 탐색
-                    ta = pickMlResult(ctx, lc, positionMap, mlResults, mlCut, calculatedAt);
+                    ta = pickMlResult(ctx, lc, positionMap, mlResults, mlCut, mlFailed, calculatedAt);
                 }
 
                 laneResults.add(ta);
@@ -933,6 +940,7 @@ public class TransferArrivalEnricher {
             Map<String, List<BusPositionInfo>> positionMap,
             Map<String, MlPrediction> mlResults,
             boolean mlCut,
+            boolean mlFailed,
             Instant calculatedAt) {
 
         List<BusPositionInfo> positions = positionMap.getOrDefault(lc.routeId, List.of());
@@ -970,6 +978,11 @@ public class TransferArrivalEnricher {
         if (bestArrival == null) {
             if (mlCut && anyValidVehicle) {
                 return pendingResult(ctx, lc, calculatedAt, "ml");
+            }
+            if (mlFailed && anyValidVehicle) {
+                return noResult(lc.routeId, lc.laneIdx,
+                        TransferArrival.Source.NONE, TransferArrival.Status.MODEL_UNAVAILABLE,
+                        calculatedAt, ctx.estimatedUserArrivalAt);
             }
             return noResult(lc.routeId, lc.laneIdx,
                     TransferArrival.Source.MODEL, TransferArrival.Status.NO_VEHICLE,
