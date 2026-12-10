@@ -7502,3 +7502,16 @@ VPS 컨테이너 키로 실호출. 표본 107행(12개 역: 강남·신도림·�
 - 로컬 grafana/grafana:12.0.0 templates/test: firing 🟡 ERROR 로그 급증 · worker2 / 대상 2개(공통 대상 없으면 제목에 대상 없음) / 7개(5줄 + "외 더 있음") / resolved "🟢 해결 · … " + fp. receivers/test(slack) 본문: attachments[0].title·text·fallback, title_link 있음, footer "Grafana v12.0.0".
 - alert-analyzer pytest 277 passed, ops/ci unittest 50 OK.
 - 시험 스레드 실 게시 7건 전부 ok=true (invalid_blocks 없음): 분석·수정 제안·실패·검증 통과/새 실패·PR 링크.
+
+
+## prediction-pending (2026-12-08~10)
+### 확정
+- 검색 중 위치 조회·ML 을 예산 부족으로 못 붙인 lane = `TransferArrival.Status.PREDICTION_PENDING` + `stopId`(enricher ctx.stopId, 서울 stId)·`seq`(lc.targetSeq). 그 밖 상태는 두 필드 null. 앱이 `GET /api/transfer/predict?stopId&routeId&seq&userArrivalAt` 로 다시 묻는다.
+- 판정: 위치 = outcome ERROR 이고 호출 뒤 잔여 예산 0(건너뜀·시간 초과). 예산 안의 오류는 ERROR 유지. ML = 잔여 0 으로 건너뜀 또는 예외 전부, 그리고 유효 차량 ≥1 일 때만. 운행 차량 없음·ML 이 답했는데 탈 차 없음 = NO_VEHICLE 유지.
+- 메트릭 `transfer_arrival_pending_total{stage=position|ml}`(Metrics 전역 레지스트리). degradation = ML/TIMEOUT.
+- 도착 조회(3b) 예산 부족은 범위 밖 — 지금처럼 ERROR(미결).
+### 함정
+- 위치 조회를 예산 부족으로 건너뛰면 지금까진 NO_VEHICLE 이 아니라 ERROR 였다(callPos → BusQueryResult.error()). ML 실패만 NO_VEHICLE.
+- ml-serve 실패 호출의 timeout 은 3s 설정이 아니라 남은 검색 예산(`MlArrivalPredictorAdapter:83`). 실패 평균 0.26s.
+### 검증
+- bec36d10 기준 브랜치 feat/prediction-pending: TransferArrivalEnricherTest 46(새 6), SingleTransferPredictorTest 13, TransferPredictControllerTest 7, route·journey 패키지 1777 tests 0 failures.

@@ -121,6 +121,7 @@ public class TransferArrivalEnricher {
     private void reportStatus(TransferArrival.Status status, RouteSearchContext searchCtx) {
         switch (status) {
             case AVAILABLE, ARRIVAL_TIME_APPROXIMATE, NO_VEHICLE, ARRIVAL_ONLY -> { }
+            case PREDICTION_PENDING -> searchCtx.degrade(SearchComponent.ML, DegradeReason.TIMEOUT);
             case DISABLED -> searchCtx.degrade(SearchComponent.BUS_REALTIME, DegradeReason.DISABLED);
             case BLOCKED -> searchCtx.degrade(SearchComponent.BUS_REALTIME, DegradeReason.BLOCKED);
             case LIMITED -> searchCtx.degrade(SearchComponent.BUS_REALTIME, DegradeReason.LIMITED);
@@ -608,12 +609,17 @@ public class TransferArrivalEnricher {
         // 3d: position API dedupe (ML 후보 routeId만). ML 꺼져 있으면 조회 불필요(MODEL_UNAVAILABLE 확정)
         Map<String, List<BusPositionInfo>> positionMap = new HashMap<>();
         Map<String, Outcome> positionOutcomeMap = new HashMap<>();
+        // 예산이 끝나 위치를 못 받은 노선(건너뜀·시간 초과). 조회 오류와 달리 앱이 다시 물으면 답이 나올 수 있다 → PREDICTION_PENDING
+        Set<String> positionCutRoutes = new HashSet<>();
         if (mlProps.isEnabled()) {
             for (String routeId : mlRouteIds) {
                 BusQueryResult<BusPositionInfo> posRes = callPos(routeId, callBudget,
                         remainingBudget, requestBudgetAware);
                 positionMap.put(routeId, posRes.data());
                 positionOutcomeMap.put(routeId, posRes.outcome());
+                if (posRes.outcome() == Outcome.ERROR && remainingBudget.getAsLong() <= 0) {
+                    positionCutRoutes.add(routeId);
+                }
             }
         }
 
@@ -638,17 +644,22 @@ public class TransferArrivalEnricher {
         }
 
         Map<String, MlPrediction> mlResults = new HashMap<>();
+        // 예측을 못 붙였다(예산 없음·호출 실패). 유효 차량이 있던 lane 은 NO_VEHICLE 이 아니라 PREDICTION_PENDING
+        boolean mlCut = false;
         if (!mlVectors.isEmpty() && mlProps.isEnabled()) {
+            long remainingMs = remainingBudget.getAsLong();
             try {
-                long remainingMs = remainingBudget.getAsLong();
                 if (remainingMs > 0) {
                     List<MlPrediction> predictions = requestBudgetAware
                             ? mlPort.predict(mlVectors, remainingMs)
                             : mlPort.predict(mlVectors);
                     predictions.forEach(p -> mlResults.put(p.requestId(), p));
+                } else {
+                    mlCut = true;
                 }
             } catch (Exception e) {
-                log.warn("[TransferEnricher] ML predict failed: {}", e.getMessage());
+                mlCut = true;
+                log.warn("[TransferEnricher] ML predict failed remainingMs={}: {}", remainingMs, e.getMessage());
             }
         }
 
@@ -721,6 +732,8 @@ public class TransferArrivalEnricher {
                     ta = noResult(lc.routeId, lc.laneIdx,
                             TransferArrival.Source.NONE, TransferArrival.Status.MODEL_UNAVAILABLE,
                             calculatedAt, ctx.estimatedUserArrivalAt);
+                } else if (positionCutRoutes.contains(lc.routeId)) {
+                    ta = pendingResult(ctx, lc, calculatedAt, "position");
                 } else if (positionOutcomeMap.getOrDefault(lc.routeId, Outcome.OK) != Outcome.OK) {
                     // position 조회 차단/제한/오류 — MODEL 분기 불가
                     ta = noResult(lc.routeId, lc.laneIdx,
@@ -728,7 +741,7 @@ public class TransferArrivalEnricher {
                             calculatedAt, ctx.estimatedUserArrivalAt);
                 } else {
                     // ML 결과에서 가장 이른 boardable 차량 탐색
-                    ta = pickMlResult(ctx, lc, positionMap, mlResults, calculatedAt);
+                    ta = pickMlResult(ctx, lc, positionMap, mlResults, mlCut, calculatedAt);
                 }
 
                 laneResults.add(ta);
@@ -919,6 +932,7 @@ public class TransferArrivalEnricher {
             SubPathCtx ctx, LaneCtx lc,
             Map<String, List<BusPositionInfo>> positionMap,
             Map<String, MlPrediction> mlResults,
+            boolean mlCut,
             Instant calculatedAt) {
 
         List<BusPositionInfo> positions = positionMap.getOrDefault(lc.routeId, List.of());
@@ -931,9 +945,11 @@ public class TransferArrivalEnricher {
         Instant bestArrival = null;
         String bestVehicle = null;
         String bestModelVersion = null;
+        boolean anyValidVehicle = false;
 
         for (BusPositionInfo pos : positions) {
             if (!isValidVehicle(pos, lc.targetSeq, calculatedAt)) continue;
+            anyValidVehicle = true;
             String reqId = ctx.pathIdx + ":" + ctx.subPathIdx + ":" + lc.laneIdx + ":" + pos.vehicleId();
             MlPrediction pred = mlResults.get(reqId);
             if (pred == null) continue;
@@ -952,6 +968,9 @@ public class TransferArrivalEnricher {
         }
 
         if (bestArrival == null) {
+            if (mlCut && anyValidVehicle) {
+                return pendingResult(ctx, lc, calculatedAt, "ml");
+            }
             return noResult(lc.routeId, lc.laneIdx,
                     TransferArrival.Source.MODEL, TransferArrival.Status.NO_VEHICLE,
                     calculatedAt, ctx.estimatedUserArrivalAt);
@@ -1006,6 +1025,13 @@ public class TransferArrivalEnricher {
         return new TransferArrival(routeId, laneIdx, source, status,
                 calculatedAt, userAt, predictedAt, waitSec,
                 vehicleId, modelVersion, basisLaneIndex, conditional);
+    }
+
+    /** 예산이 끝나 못 채운 lane. stage = position|ml (메트릭 transfer_arrival_pending_total). */
+    private TransferArrival pendingResult(SubPathCtx ctx, LaneCtx lc, Instant calculatedAt, String stage) {
+        io.micrometer.core.instrument.Metrics.counter("transfer.arrival.pending", "stage", stage).increment();
+        return TransferArrival.pending(lc.routeId, lc.laneIdx, calculatedAt, ctx.estimatedUserArrivalAt,
+                ctx.basisLaneIndex, ctx.conditional, ctx.stopId, lc.targetSeq);
     }
 
     private TransferArrival noResult(String routeId, int laneIdx,
