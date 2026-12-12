@@ -249,6 +249,43 @@ class SearchPointSnapServiceTest {
         assertThat(registry.find(SearchPointSnapService.VERIFY).tag("end", "destination").counters()).isEmpty();
     }
 
+    @Test
+    @DisplayName("미리 돌리기: 켜져 있으면 풀 스레드 수만큼 준비 확인과 보정 질의를 미리 하고, 그 뒤 첫 검색은 준비 확인을 다시 안 한다")
+    void warmUpRunsQueriesAhead() {
+        AtomicInteger sourceChecks = new AtomicInteger();
+        AtomicInteger snaps = new AtomicInteger();
+        SearchPointSnapPort p = new SearchPointSnapPort() {
+            @Override public boolean hasSource() { sourceChecks.incrementAndGet(); return true; }
+            @Override public Optional<String> stationAreaNameAt(double lat, double lon, Duration t) { return Optional.empty(); }
+            @Override public WalkableSnap snapToWalkable(double lat, double lon, int r, Duration t) {
+                snaps.incrementAndGet();
+                return WalkableSnap.of(SearchPointSnapPort.WalkableKind.NEAREST_GOOD);
+            }
+        };
+        service = new SearchPointSnapService(p, enabled(), registry);
+        service.warmUp();
+        assertThat(snaps.get()).isEqualTo(enabled().getPoolSize());
+        int checks = sourceChecks.get();
+        assertThat(checks).isGreaterThanOrEqualTo(1);
+        service.snapEndpoints(O_LAT, O_LON, "a", D_LAT, D_LON, "b");
+        assertThat(sourceChecks.get()).isEqualTo(checks);
+        // 미리 돌리기는 검색 지표에 안 잡힌다
+        assertThat(registry.find(SearchPointSnapService.SNAP).counters().stream().mapToDouble(c -> c.count()).sum()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("미리 돌리기: 플래그가 둘 다 꺼져 있으면 포트를 부르지 않고, 포트가 실패해도 기동을 막지 않는다")
+    void warmUpSkippedOrFailsQuietly() {
+        SearchPointSnapPort p = mock(SearchPointSnapPort.class);
+        service = new SearchPointSnapService(p, new SearchPointSnapProperties(), registry);
+        service.warmUp();
+        org.mockito.Mockito.verifyNoInteractions(p);
+
+        service = new SearchPointSnapService(port(true, (a, b) -> { throw new IllegalStateException("db down"); }),
+                enabled(), registry);
+        service.warmUp();   // 예외 없이 끝난다
+    }
+
     private double count(String end, String r) {
         return registry.counter(SearchPointSnapService.VERIFY, "end", end, "result", r).count();
     }

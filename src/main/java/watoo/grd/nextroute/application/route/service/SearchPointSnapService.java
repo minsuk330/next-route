@@ -5,6 +5,8 @@ import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import watoo.grd.nextroute.application.route.config.SearchPointSnapProperties;
@@ -96,6 +98,51 @@ public class SearchPointSnapService {
         count(Endpoint.ORIGIN, o.result());
         count(Endpoint.DESTINATION, d.result());
         return new SnapPair(o, d);
+    }
+
+    /** 미리 돌리기 질의 좌표(서울시청 앞). 결과는 버린다. */
+    private static final double WARM_LAT = 37.5663, WARM_LON = 126.9779;
+    private static final Duration WARM_TIMEOUT = Duration.ofSeconds(3);
+
+    /**
+     * 기동 직후 보정을 한 번씩 미리 돌린다. 재시작 직후 첫 검색이 새 스레드 생성, 준비 확인(osm_snap_source), 새 DB 세션의
+     * 첫 질의(로컬 실측 약 114ms, 데운 뒤 p95 2ms)를 한꺼번에 치러 150ms 기한을 넘기고 원래 좌표로 가던 문제
+     * (2026-12-12 운영 첫 검색 timeout 1건). 풀 스레드 수만큼 동시에 돌려 커넥션도 여러 개 데운다. 실패해도 무시한다.
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void warmUp() {
+        if (!props.isEnabled() && !props.isStationAreaEnabled()) {
+            return;
+        }
+        long start = System.nanoTime();
+        ThreadPoolExecutor ex = executor();
+        ex.prestartAllCoreThreads();
+        List<Future<?>> tasks = new java.util.ArrayList<>();
+        for (int i = 0; i < props.getPoolSize(); i++) {
+            try {
+                tasks.add(ex.submit(() -> {
+                    ready();
+                    port.snapToWalkable(WARM_LAT, WARM_LON, props.getSearchRadiusMeters(), WARM_TIMEOUT);
+                    port.stationAreaNameAt(WARM_LAT, WARM_LON, WARM_TIMEOUT);
+                    return null;
+                }));
+            } catch (RejectedExecutionException e) {
+                break;
+            }
+        }
+        int ok = 0;
+        long deadline = System.nanoTime() + WARM_TIMEOUT.toNanos() * 2;   // 전체 한 번의 기한(기동을 오래 막지 않게)
+        for (Future<?> f : tasks) {
+            try {
+                f.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                ok++;
+            } catch (Exception e) {
+                f.cancel(true);
+                log.warn("[PointSnap] warm-up failed: {}", e.toString());
+            }
+        }
+        log.info("[PointSnap] warm-up {}/{} in {}ms, ready={}", ok, tasks.size(),
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start), readyValue);
     }
 
     /**
