@@ -21,6 +21,9 @@ x-prod-app-environment: &prod-app-environment
   ROUTING_OTP_GRAPH_VERSION: national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25
   ROUTING_OTP_COVERAGE_INDEX_PATH: file:/otp/coverage-index.json
   ROUTING_OTP_SHAPES_ENABLED: "true"
+  # 검색 좌표 보정(search-point-snap). api, worker 공통. 켜기 전에 V81 적재(tools/search-point-snap/load_osm_snap_data.sh).
+  ROUTING_POINT_SNAP_ENABLED: "false"
+  ROUTING_POINT_SNAP_STATION_AREA_ENABLED: "false"
   # 주행 중 재탐색 알림(서버가 먼저 알린다). 경로 변경은 여전히 사용자 선택만 — 자동 적용 없음.
   JOURNEY_REROUTE_ALERT_ENABLED: "true"
   # 재탐색 시뮬레이터 수동 테스트 계정(쉼표 구분 userId). 시간 창·cooldown·최소 개선폭을 건너뛴다(#257). 테스트가 끝나면 비운다.

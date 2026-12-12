@@ -1,0 +1,223 @@
+package watoo.grd.nextroute.application.route.service;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import watoo.grd.nextroute.application.route.config.SearchPointSnapProperties;
+import watoo.grd.nextroute.application.route.dto.CoordPoint;
+import watoo.grd.nextroute.application.route.dto.PathResult;
+import watoo.grd.nextroute.application.route.dto.RouteSearchResult;
+import watoo.grd.nextroute.application.route.dto.SubPathResult;
+import watoo.grd.nextroute.application.route.port.out.SearchPointSnapPort;
+import watoo.grd.nextroute.application.route.service.SearchPointSnapService.Result;
+import watoo.grd.nextroute.application.route.service.SearchPointSnapService.SnapPair;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/** fail-open 계약: 어떤 실패에도 원래 좌표가 나가고, 기한(커넥션 대기 포함) 안에 돌아온다. PLAN 합격 기준 7, 12. */
+class SearchPointSnapServiceTest {
+
+    private static final double O_LAT = 37.55870, O_LON = 126.80290, D_LAT = 37.49790, D_LON = 127.02760;
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final CountDownLatch never = new CountDownLatch(1);
+    private SearchPointSnapService service;
+
+    @AfterEach
+    void tearDown() {
+        never.countDown();
+        if (service != null) {
+            service.shutdown();
+        }
+    }
+
+    private static SearchPointSnapProperties enabled() {
+        SearchPointSnapProperties p = new SearchPointSnapProperties();
+        p.setEnabled(true);
+        return p;
+    }
+
+    /** snap 동작만 바꾼 가짜 포트. */
+    private static SearchPointSnapPort port(boolean hasSource,
+                                            BiFunction<Double, Double, SearchPointSnapPort.WalkableSnap> snap) {
+        return new SearchPointSnapPort() {
+            @Override public boolean hasSource() { return hasSource; }
+            @Override public Optional<String> stationAreaNameAt(double lat, double lon, Duration t) { return Optional.empty(); }
+            @Override public WalkableSnap snapToWalkable(double lat, double lon, int r, Duration t) { return snap.apply(lat, lon); }
+        };
+    }
+
+    private static SearchPointSnapPort.WalkableSnap moved(double lat, double lon) {
+        return new SearchPointSnapPort.WalkableSnap(SearchPointSnapPort.WalkableKind.MOVED,
+                new SearchPointSnapPort.SnappedPoint(lat, lon, 856228578L, "footway", 83.5));
+    }
+
+    private SnapPair run(SearchPointSnapPort port, SearchPointSnapProperties props) {
+        service = new SearchPointSnapService(port, props, registry);
+        return service.snapEndpoints(O_LAT, O_LON, "김포공항", D_LAT, D_LON, "강남역");
+    }
+
+    private void assertOriginal(SnapPair p, Result r) {
+        assertThat(p.origin().result()).isEqualTo(r);
+        assertThat(p.origin().lat()).isEqualTo(O_LAT);
+        assertThat(p.origin().lon()).isEqualTo(O_LON);
+        assertThat(p.origin().name()).isEqualTo("김포공항");
+        assertThat(p.destination().lat()).isEqualTo(D_LAT);
+        assertThat(p.destination().lon()).isEqualTo(D_LON);
+    }
+
+    @Test
+    @DisplayName("플래그 끔 → DISABLED, 원래 좌표, 포트를 부르지 않는다")
+    void disabled() {
+        SearchPointSnapPort p = mock(SearchPointSnapPort.class);
+        assertOriginal(run(p, new SearchPointSnapProperties()), Result.DISABLED);
+        org.mockito.Mockito.verifyNoInteractions(p);
+    }
+
+    @Test
+    @DisplayName("데이터가 비어 있으면(osm_snap_source 없음) NOT_READY, 원래 좌표 — 플래그 끔과 같은 결과")
+    void notReady() {
+        assertOriginal(run(port(false, (a, b) -> moved(1, 1)), enabled()), Result.NOT_READY);
+    }
+
+    @Test
+    @DisplayName("MOVED → OTP 에 보낼 좌표는 옮긴 점, 이름은 그대로")
+    void moved() {
+        SnapPair p = run(port(true, (lat, lon) -> lat == O_LAT ? moved(37.5583228, 126.8037178)
+                : SearchPointSnapPort.WalkableSnap.of(SearchPointSnapPort.WalkableKind.NEAREST_GOOD)), enabled());
+        assertThat(p.origin().result()).isEqualTo(Result.MOVED);
+        assertThat(p.origin().lat()).isEqualTo(37.5583228);
+        assertThat(p.origin().lon()).isEqualTo(126.8037178);
+        assertThat(p.origin().name()).isEqualTo("김포공항");
+        assertThat(p.destination().result()).isEqualTo(Result.KEPT_GOOD);
+        assertThat(p.destination().lat()).isEqualTo(D_LAT);
+        assertThat(registry.counter(SearchPointSnapService.SNAP, "end", "origin", "result", "moved").count()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("질의가 기한을 넘기면 TIMEOUT, 원래 좌표, 기한 + 여유 안에 돌아온다")
+    void slowQueryTimesOut() {
+        long t0 = System.nanoTime();
+        SnapPair p = run(port(true, (a, b) -> { sleep(1000); return moved(1, 1); }), enabled());
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)).isLessThan(400);
+        assertOriginal(p, Result.TIMEOUT);
+        assertThat(p.destination().result()).isEqualTo(Result.TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("커넥션 대기로 막혀도(블로킹 포트) 기한 안에 TIMEOUT")
+    void blockedConnectionTimesOut() {
+        long t0 = System.nanoTime();
+        SnapPair p = run(port(true, (a, b) -> { await(never); return moved(1, 1); }), enabled());
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)).isLessThan(400);
+        assertOriginal(p, Result.TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("hasSource 확인에서 막혀도 기한 안에 TIMEOUT")
+    void blockedReadyCheckTimesOut() {
+        SearchPointSnapPort p = new SearchPointSnapPort() {
+            @Override public boolean hasSource() { await(never); return true; }
+            @Override public Optional<String> stationAreaNameAt(double lat, double lon, Duration t) { return Optional.empty(); }
+            @Override public WalkableSnap snapToWalkable(double lat, double lon, int r, Duration t) { return moved(1, 1); }
+        };
+        long t0 = System.nanoTime();
+        SnapPair pair = run(p, enabled());
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)).isLessThan(400);
+        assertOriginal(pair, Result.TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("보정 풀이 꽉 차면 기다리지 않고 바로 TIMEOUT")
+    void saturatedPoolRejectsImmediately() {
+        SearchPointSnapProperties props = enabled();
+        props.setPoolSize(1);
+        props.setQueueCapacity(1);
+        props.setTimeoutMs(5000);
+        AtomicInteger calls = new AtomicInteger();
+        service = new SearchPointSnapService(port(true, (a, b) -> { calls.incrementAndGet(); await(never); return moved(1, 1); }),
+                props, registry);
+        // 첫 검색이 스레드 1개 + 대기열 1개를 다 묶는다(기한 5초라 끝나기 전에 다음 검색을 낸다)
+        Thread first = new Thread(() -> service.snapEndpoints(O_LAT, O_LON, "a", D_LAT, D_LON, "b"));
+        first.setDaemon(true);
+        first.start();
+        while (calls.get() == 0) {
+            sleep(5);
+        }
+        long t0 = System.nanoTime();
+        SnapPair p = service.snapEndpoints(O_LAT, O_LON, "김포공항", D_LAT, D_LON, "강남역");
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)).isLessThan(100);
+        assertOriginal(p, Result.TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("포트 예외 → ERROR, 원래 좌표")
+    void errorFailsOpen() {
+        assertOriginal(run(port(true, (a, b) -> { throw new IllegalStateException("db down"); }), enabled()), Result.ERROR);
+    }
+
+    @Test
+    @DisplayName("사후 확인: 옮긴 점과 OTP 도보 시작점이 15m 안이면 match, 멀면 mismatch, 첫 구간이 도보가 아니면 skipped")
+    void verification() {
+        SnapPair p = run(port(true, (lat, lon) -> moved(lat, lon)), enabled());   // 제자리로 "옮김"
+        service.recordVerification(p, result(walk(O_LON, O_LAT, D_LON, D_LAT)));
+        service.recordVerification(p, result(walk(O_LON + 0.001, O_LAT, D_LON, D_LAT)));   // 출발 약 88m 차이
+        service.recordVerification(p, result(bus()));
+        assertThat(count("origin", "match")).isEqualTo(1);
+        assertThat(count("origin", "mismatch")).isEqualTo(1);
+        assertThat(count("origin", "skipped")).isEqualTo(1);
+        assertThat(count("destination", "match")).isEqualTo(2);
+    }
+
+    private double count(String end, String r) {
+        return registry.counter(SearchPointSnapService.VERIFY, "end", end, "result", r).count();
+    }
+
+    private static RouteSearchResult result(SubPathResult sub) {
+        PathResult path = mock(PathResult.class);
+        when(path.subPaths()).thenReturn(List.of(sub));
+        RouteSearchResult r = mock(RouteSearchResult.class);
+        when(r.paths()).thenReturn(List.of(path));
+        return r;
+    }
+
+    private static SubPathResult walk(double x1, double y1, double x2, double y2) {
+        SubPathResult s = mock(SubPathResult.class);
+        when(s.trafficType()).thenReturn(3);
+        when(s.distance()).thenReturn(500.0);
+        when(s.polyline()).thenReturn(List.of(new CoordPoint(x1, y1), new CoordPoint(x2, y2)));
+        return s;
+    }
+
+    private static SubPathResult bus() {
+        SubPathResult s = mock(SubPathResult.class);
+        when(s.trafficType()).thenReturn(2);
+        return s;
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void await(CountDownLatch l) {
+        try {
+            l.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
