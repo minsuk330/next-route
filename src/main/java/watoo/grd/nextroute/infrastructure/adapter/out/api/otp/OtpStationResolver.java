@@ -2,7 +2,12 @@ package watoo.grd.nextroute.infrastructure.adapter.out.api.otp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -82,17 +87,40 @@ public class OtpStationResolver {
     private final ObjectMapper objectMapper;
     private final OtpRoutingProperties properties;
     private final Clock clock;
+    private final MeterRegistry registry;
+
+    /** 역 이름 장소를 역에 붙인 결과(hit | not_loaded | no_platform). 이름이 역이 아니면 세지 않는다. */
+    public static final String SNAP_METRIC = "route.search.station_snap";
 
     private volatile List<Platform> platforms = List.of();
     private volatile Instant nextLoadAt = Instant.EPOCH;
     private final AtomicBoolean loading = new AtomicBoolean(false);
 
+    @Autowired
     public OtpStationResolver(RestClient.Builder restClientBuilder, ObjectMapper objectMapper,
-                              OtpRoutingProperties properties, Clock clock) {
+                              OtpRoutingProperties properties, Clock clock, MeterRegistry registry) {
         this.restClientBuilder = restClientBuilder;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.clock = clock;
+        this.registry = registry;
+    }
+
+    /** 지표 없이 만드는 테스트용. */
+    public OtpStationResolver(RestClient.Builder restClientBuilder, ObjectMapper objectMapper,
+                              OtpRoutingProperties properties, Clock clock) {
+        this(restClientBuilder, objectMapper, properties, clock, new SimpleMeterRegistry());
+    }
+
+    /**
+     * 기동 직후 역 목록을 미리 받는다. 첫 검색 때 받기 시작하면 그 검색과 받는 동안 온 검색은 역에 못 붙는다
+     * (2026-12-12 재시작 직후 "서울역" 도착이 4호선 역 대신 좌표로 가 도보 293m, 몇 초 뒤엔 0m).
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void warmUp() {
+        if (properties.isStationSnapEnabled()) {
+            loadInBackground();
+        }
     }
 
     /** 역에 붙인 결과. {@code stationName} 은 출발·도착이 같은 역(다른 노선 승강장 포함)인지 가리는 데 쓴다. */
@@ -115,10 +143,15 @@ public class OtpStationResolver {
         if (clock.instant().isAfter(nextLoadAt)) {
             loadInBackground();
         }
+        if (platforms.isEmpty()) {
+            registry.counter(SNAP_METRIC, "result", "not_loaded").increment();
+            return Optional.empty();
+        }
         Platform best = name.hasLine() ? null : nearest(name.key(), lat, lon, true);
         if (best == null) {
             best = nearest(name.key(), lat, lon, false);
         }
+        registry.counter(SNAP_METRIC, "result", best == null ? "no_platform" : "hit").increment();
         return best == null ? Optional.empty() : Optional.of(new Snap(best.stationId(), best.stationName()));
     }
 

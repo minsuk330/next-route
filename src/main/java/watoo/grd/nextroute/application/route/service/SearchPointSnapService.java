@@ -119,12 +119,9 @@ public class SearchPointSnapService {
     }
 
     private void verifyEnd(Endpoint end, SnapDecision decision, SubPathResult sub, boolean first) {
-        if (decision.result() == Result.STATION_AREA) {
-            // 역 스냅이 먹었으면 끝 구간이 도보가 아니거나 0m 다. 도보가 남았으면 어댑터 스냅이 실패한 것(원래 좌표로 검색됨).
-            boolean walked = sub.trafficType() == TRAFFIC_TYPE_WALK && sub.distance() != null && sub.distance() > 0;
-            verifyCount(end, walked ? "station_miss" : "station_hit");
-            return;
-        }
+        // STATION_AREA 는 여기서 판정하지 않는다. 버스로 역 앞 정류장에 내리면 역까지 걷는 도보가 정상으로 남아
+        // "끝 구간이 도보 = 역 스냅 실패"가 아니다(2026-12-12 광교 → 서울역 31m). 역 스냅 성공은 OtpStationResolver 가
+        // route.search.station_snap{result} 로 직접 센다.
         if (decision.result() != Result.MOVED) {
             return;
         }

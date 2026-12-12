@@ -240,14 +240,13 @@ class SearchPointSnapServiceTest {
     }
 
     @Test
-    @DisplayName("C 사후 확인: 끝 구간 도보가 남으면 station_miss, 없으면 station_hit")
-    void stationVerification() {
+    @DisplayName("C 는 사후 확인을 세지 않는다 — 역 앞 정류장에서 걷는 도보는 정상이라 실패로 볼 수 없다(역 스냅 결과는 resolver 가 센다)")
+    void stationAreaNotVerifiedHere() {
         service = new SearchPointSnapService(port(true, (a, b) -> moved(1, 1), "서울"), stationOnly(), registry);
         SnapPair p = service.snapEndpoints(O_LAT, O_LON, "a", 37.5547, 126.9707, null);
         service.recordVerification(p, result(bus()));
         service.recordVerification(p, result(walk(1, 1, 2, 2)));
-        assertThat(count("destination", "station_hit")).isEqualTo(1);
-        assertThat(count("destination", "station_miss")).isEqualTo(1);
+        assertThat(registry.find(SearchPointSnapService.VERIFY).tag("end", "destination").counters()).isEmpty();
     }
 
     private double count(String end, String r) {
