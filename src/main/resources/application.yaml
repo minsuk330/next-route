@@ -90,6 +90,14 @@ routing:
   provider:
     default-provider: ${ROUTING_PROVIDER_DEFAULT_PROVIDER:OTP}
     otp-enabled: ${ROUTING_PROVIDER_OTP_ENABLED:true}
+  # 검색 좌표 보정(docs/plan/search-point-snap). OTP 에 보내기 전에 V81 OSM 길로 출발, 도착 좌표를 바로잡는다.
+  # api, worker 가 같은 값을 가져야 한다(알림 소요시간 추정도 같은 검색을 탄다). 데이터가 비어 있으면 켜도 아무것도 안 한다.
+  point-snap:
+    enabled: ${ROUTING_POINT_SNAP_ENABLED:false}
+    station-area-enabled: ${ROUTING_POINT_SNAP_STATION_AREA_ENABLED:false}
+    search-radius-meters: ${ROUTING_POINT_SNAP_SEARCH_RADIUS_METERS:100}
+    timeout-ms: ${ROUTING_POINT_SNAP_TIMEOUT_MS:150}
+    verify-tolerance-meters: ${ROUTING_POINT_SNAP_VERIFY_TOLERANCE_METERS:15}
 
 odsay:
   api:

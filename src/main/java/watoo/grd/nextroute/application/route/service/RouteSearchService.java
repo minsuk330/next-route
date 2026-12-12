@@ -81,6 +81,8 @@ public class RouteSearchService implements SearchRouteUseCase {
     private final WalkCoordResolver walkCoordResolver;
     // 급행 끄기·DIRECT 제외(subway-express S2). 재탐색과 같은 정책 객체.
     private final ExpressFilterPolicy expressFilterPolicy;
+    // 검색 좌표 보정(search-point-snap). OTP 에 보낼 좌표만 바꾼다. 화면 좌표, 이름은 원래 요청 값.
+    private final SearchPointSnapService pointSnap;
 
     @Override
     public RouteSearchResult search(RouteSearchRequest request) {
@@ -197,9 +199,14 @@ public class RouteSearchService implements SearchRouteUseCase {
                                            Instant searchStartedAt) {
         Instant departureAt = departureTimeResolver.resolve(request.departureAt());
         boolean excludeExpress = request.excludesExpress();
+        // 검색 좌표 보정(search-point-snap): 가장 가까운 길이 못 걷는 길이면 걸을 수 있는 길 위로 옮긴다. 실패하면 원래 좌표.
+        // 알림 소요시간 추정도 이 메서드를 타므로 같은 보정을 받는다(플래그는 api, worker 공통).
+        SearchPointSnapService.SnapPair snap = pointSnap.snapEndpoints(
+                request.startY(), request.startX(), request.startName(),
+                request.endY(), request.endX(), request.endName());
         RoutingQuery query = new RoutingQuery(
-                request.startX(), request.startY(), request.startName(),
-                request.endX(), request.endY(), request.endName(),
+                snap.origin().lon(), snap.origin().lat(), snap.origin().name(),
+                snap.destination().lon(), snap.destination().lat(), snap.destination().name(),
                 departureAt, java.util.Set.of(), null, false, "otp-v2",
                 RoutingProvider.OTP, null, expressFilterPolicy.routeExclusions(excludeExpress))
                 // 검색 화면 질의만 같은 정류장의 다른 버스 노선을 함께 묻는다(otp-bus-lane-merge). 추가 검색·되찾기는
@@ -234,6 +241,8 @@ public class RouteSearchService implements SearchRouteUseCase {
                 legacyRouteResponseMapper.toLegacy(selectCandidates((RoutingResult) outcome)),
                 request.startX(), request.startY(), request.startName(),
                 request.endX(), request.endY(), request.endName());
+        // 옮긴 점에 OTP 가 실제로 붙었는지 지표로만 본다(다시 묻지 않는다). 도보 polyline 은 OTP 가 붙인 점에서 시작한다.
+        pointSnap.recordVerification(snap, mapped);
         // 요청이 실시간을 요구하지 않았으면(알림용 STATIC 경로) 보강하지 않는다 — degradation 이 아니다.
         // 출발이 나중이면(내일 아침 등) 지금의 버스 도착은 그 여정과 무관하다 — 보강도, 운행종료 숨김(#400)도 하지 않는다.
         // 2026-11-16 운영: 00:29 에 "내일 08:30 출발"을 찾으니 지금 운행종료인 740 등 8개 경로가 사라졌다.
