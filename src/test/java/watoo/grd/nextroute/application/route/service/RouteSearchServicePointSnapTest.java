@@ -70,7 +70,9 @@ class RouteSearchServicePointSnapTest {
     /** 출발만 옮기는 포트. */
     private final SearchPointSnapPort port = new SearchPointSnapPort() {
         @Override public boolean hasSource() { return true; }
-        @Override public Optional<String> stationAreaNameAt(double lat, double lon, Duration t) { return Optional.empty(); }
+        @Override public Optional<String> stationAreaNameAt(double lat, double lon, Duration t) {
+            return lat == 37.5547 ? Optional.of("서울") : Optional.empty();
+        }
         @Override public WalkableSnap snapToWalkable(double lat, double lon, int r, Duration t) {
             if (lat == 37.55870) {
                 return new WalkableSnap(WalkableKind.MOVED, new SnappedPoint(MOVED_LAT, MOVED_LON, 856228578L, "footway", 83.5));
@@ -132,6 +134,24 @@ class RouteSearchServicePointSnapTest {
         });
         verify(walk).fillWalkEndpoints(any(), eq(126.80290), eq(37.55870), eq("김포공항"),
                 eq(127.02760), eq(37.49790), eq("강남역"));
+    }
+
+    @Test
+    @DisplayName("C: 이름 없는 서울역 도착 → OTP 질의 destName='서울'(기존 역 스냅이 VSA 로 붙인다), 좌표와 화면 이름은 원래 값")
+    void stationAreaNameGoesToOtpOnly() {
+        SearchPointSnapProperties props = new SearchPointSnapProperties();
+        props.setStationAreaEnabled(true);
+        WalkCoordResolver walk = spy(new WalkCoordResolver());
+        service(new SearchPointSnapService(port, props, new SimpleMeterRegistry()), walk)
+                .search(new RouteSearchRequest(127.08530, 36.99070, 126.9707, 37.5547, "평택역", null));
+        assertThat(asked).isNotEmpty().allSatisfy(q -> {
+            assertThat(q.destName()).isEqualTo("서울");
+            assertThat(q.destLat()).isEqualTo(37.5547);
+            assertThat(q.destLon()).isEqualTo(126.9707);
+            assertThat(q.originName()).isEqualTo("평택역");
+        });
+        verify(walk).fillWalkEndpoints(any(), eq(127.08530), eq(36.99070), eq("평택역"),
+                eq(126.9707), eq(37.5547), eq(null));
     }
 
     @Test
