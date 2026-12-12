@@ -17,6 +17,7 @@ import watoo.grd.nextroute.application.route.port.out.SearchPointSnapPort.Walkab
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -81,7 +82,7 @@ public class SearchPointSnapService {
 
     public SnapPair snapEndpoints(double originLat, double originLon, @Nullable String originName,
                                   double destLat, double destLon, @Nullable String destName) {
-        if (!props.isEnabled()) {
+        if (!props.isEnabled() && !props.isStationAreaEnabled()) {
             return new SnapPair(SnapDecision.keep(originLat, originLon, originName, Result.DISABLED),
                     SnapDecision.keep(destLat, destLon, destName, Result.DISABLED));
         }
@@ -118,6 +119,12 @@ public class SearchPointSnapService {
     }
 
     private void verifyEnd(Endpoint end, SnapDecision decision, SubPathResult sub, boolean first) {
+        if (decision.result() == Result.STATION_AREA) {
+            // 역 스냅이 먹었으면 끝 구간이 도보가 아니거나 0m 다. 도보가 남았으면 어댑터 스냅이 실패한 것(원래 좌표로 검색됨).
+            boolean walked = sub.trafficType() == TRAFFIC_TYPE_WALK && sub.distance() != null && sub.distance() > 0;
+            verifyCount(end, walked ? "station_miss" : "station_hit");
+            return;
+        }
         if (decision.result() != Result.MOVED) {
             return;
         }
@@ -142,6 +149,18 @@ public class SearchPointSnapService {
             return SnapDecision.keep(lat, lon, name, Result.NOT_READY);
         }
         Duration timeout = Duration.ofMillis(props.getTimeoutMs());
+        // C(PLAN 4.5): 이름 없는 도착 좌표가 역 구역 안이면 이름만 구역 이름으로 채운다. 실제 역 스냅은 기존 어댑터가 정하고
+        // (실패하면 원래 좌표 = 지금 동작), B 는 건너뛴다. 이름이 있으면(노선 지정 포함) 건드리지 않는다. 출발점은 안 한다 —
+        // 현재 위치를 역에 붙이면 승강장에 비용 0 으로 선 것처럼 돼 못 타는 열차를 안내한다(OtpStationResolver 의 결정).
+        if (end == Endpoint.DESTINATION && props.isStationAreaEnabled() && (name == null || name.isBlank())) {
+            Optional<String> area = port.stationAreaNameAt(lat, lon, timeout);
+            if (area.isPresent()) {
+                return SnapDecision.keep(lat, lon, area.get(), Result.STATION_AREA);
+            }
+        }
+        if (!props.isEnabled()) {
+            return SnapDecision.keep(lat, lon, name, Result.DISABLED);
+        }
         WalkableSnap snap = port.snapToWalkable(lat, lon, props.getSearchRadiusMeters(), timeout);
         return switch (snap.kind()) {
             case NEAREST_GOOD -> SnapDecision.keep(lat, lon, name, Result.KEPT_GOOD);

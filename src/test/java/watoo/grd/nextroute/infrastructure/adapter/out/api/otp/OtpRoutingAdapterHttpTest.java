@@ -471,6 +471,18 @@ class OtpRoutingAdapterHttpTest {
     }
 
     @Test
+    @DisplayName("'역' 없는 OSM 역 구역 이름('가')도 모든 노선 역으로 붙는다 — 검색 좌표 보정 C 가 이름만 채워 넘긴다(search-point-snap)")
+    void osmStationAreaNameWithoutSuffixUsesAllLinesStation() throws Exception {
+        loadAllLinesStation();
+        enqueueSuccess();
+
+        call(Set.of(), "가", "d");
+
+        assertThat(sentVariables().path("origin").path("location").path("stopLocation").path("stopLocationId")
+                .asText()).isEqualTo("1:VSA_G");
+    }
+
+    @Test
     @DisplayName("노선 있는 역 이름은 그 승강장의 가상 역 — 모든 노선 역이 있어도")
     void lineNameUsesPlatformStationEvenWithAllLines() throws Exception {
         loadAllLinesStation();

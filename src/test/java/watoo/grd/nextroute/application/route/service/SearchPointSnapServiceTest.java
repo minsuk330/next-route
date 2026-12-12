@@ -50,9 +50,16 @@ class SearchPointSnapServiceTest {
     /** snap 동작만 바꾼 가짜 포트. */
     private static SearchPointSnapPort port(boolean hasSource,
                                             BiFunction<Double, Double, SearchPointSnapPort.WalkableSnap> snap) {
+        return port(hasSource, snap, null);
+    }
+
+    /** areaName 이 있으면 어느 좌표든 그 역 구역 안으로 답한다. */
+    private static SearchPointSnapPort port(boolean hasSource,
+                                            BiFunction<Double, Double, SearchPointSnapPort.WalkableSnap> snap,
+                                            String areaName) {
         return new SearchPointSnapPort() {
             @Override public boolean hasSource() { return hasSource; }
-            @Override public Optional<String> stationAreaNameAt(double lat, double lon, Duration t) { return Optional.empty(); }
+            @Override public Optional<String> stationAreaNameAt(double lat, double lon, Duration t) { return Optional.ofNullable(areaName); }
             @Override public WalkableSnap snapToWalkable(double lat, double lon, int r, Duration t) { return snap.apply(lat, lon); }
         };
     }
@@ -177,6 +184,70 @@ class SearchPointSnapServiceTest {
         assertThat(count("origin", "mismatch")).isEqualTo(1);
         assertThat(count("origin", "skipped")).isEqualTo(1);
         assertThat(count("destination", "match")).isEqualTo(2);
+    }
+
+    private static SearchPointSnapProperties stationOnly() {
+        SearchPointSnapProperties p = new SearchPointSnapProperties();
+        p.setStationAreaEnabled(true);
+        return p;
+    }
+
+    @Test
+    @DisplayName("C: 이름 없는 도착 좌표가 역 구역 안 → STATION_AREA, 이름만 '서울', 좌표 그대로, B 안 부름")
+    void stationAreaFillsMissingDestinationName() {
+        AtomicInteger bCalls = new AtomicInteger();
+        service = new SearchPointSnapService(port(true, (a, b) -> { bCalls.incrementAndGet(); return moved(1, 1); }, "서울"),
+                stationOnly(), registry);
+        SnapPair p = service.snapEndpoints(O_LAT, O_LON, "평택역", 37.5547, 126.9707, null);
+        assertThat(p.destination().result()).isEqualTo(Result.STATION_AREA);
+        assertThat(p.destination().name()).isEqualTo("서울");
+        assertThat(p.destination().lat()).isEqualTo(37.5547);
+        assertThat(p.destination().lon()).isEqualTo(126.9707);
+        assertThat(p.origin().result()).isEqualTo(Result.DISABLED);   // B 플래그 꺼짐
+        assertThat(bCalls.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("C: 도착 이름이 있으면('서울역 1호선', '잠실역 8호선', 공백 아님) 바꾸지 않는다 — 노선 지정 보존")
+    void stationAreaKeepsGivenName() {
+        service = new SearchPointSnapService(port(true, (a, b) -> moved(1, 1), "서울"), stationOnly(), registry);
+        for (String name : List.of("서울역 1호선", "잠실역 8호선", "서울역")) {
+            SnapPair p = service.snapEndpoints(O_LAT, O_LON, "a", 37.5547, 126.9707, name);
+            assertThat(p.destination().result()).isEqualTo(Result.DISABLED);
+            assertThat(p.destination().name()).isEqualTo(name);
+        }
+        // 공백 이름은 없는 것으로 본다
+        assertThat(service.snapEndpoints(O_LAT, O_LON, "a", 37.5547, 126.9707, "  ").destination().name()).isEqualTo("서울");
+    }
+
+    @Test
+    @DisplayName("C: 이름 없는 출발 좌표는 역 구역 안이어도 그대로(현재 위치를 역에 붙이지 않는다)")
+    void stationAreaNotForOrigin() {
+        service = new SearchPointSnapService(port(true, (a, b) -> moved(1, 1), "서울"), stationOnly(), registry);
+        SnapPair p = service.snapEndpoints(37.5547, 126.9707, null, D_LAT, D_LON, "강남역");
+        assertThat(p.origin().result()).isEqualTo(Result.DISABLED);
+        assertThat(p.origin().name()).isNull();
+    }
+
+    @Test
+    @DisplayName("C 플래그 끔: 이름 없는 도착이 역 구역 안이어도 B 만 탄다")
+    void stationAreaFlagOff() {
+        service = new SearchPointSnapService(port(true, (a, b) -> SearchPointSnapPort.WalkableSnap.of(
+                SearchPointSnapPort.WalkableKind.NEAREST_GOOD), "서울"), enabled(), registry);
+        SnapPair p = service.snapEndpoints(O_LAT, O_LON, "a", 37.5547, 126.9707, null);
+        assertThat(p.destination().result()).isEqualTo(Result.KEPT_GOOD);
+        assertThat(p.destination().name()).isNull();
+    }
+
+    @Test
+    @DisplayName("C 사후 확인: 끝 구간 도보가 남으면 station_miss, 없으면 station_hit")
+    void stationVerification() {
+        service = new SearchPointSnapService(port(true, (a, b) -> moved(1, 1), "서울"), stationOnly(), registry);
+        SnapPair p = service.snapEndpoints(O_LAT, O_LON, "a", 37.5547, 126.9707, null);
+        service.recordVerification(p, result(bus()));
+        service.recordVerification(p, result(walk(1, 1, 2, 2)));
+        assertThat(count("destination", "station_hit")).isEqualTo(1);
+        assertThat(count("destination", "station_miss")).isEqualTo(1);
     }
 
     private double count(String end, String r) {
