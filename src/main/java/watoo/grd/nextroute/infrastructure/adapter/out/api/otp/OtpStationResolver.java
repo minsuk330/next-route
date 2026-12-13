@@ -89,10 +89,16 @@ public class OtpStationResolver {
     private final Clock clock;
     private final MeterRegistry registry;
 
-    /** 역 이름 장소를 역에 붙인 결과(hit | not_loaded | no_platform). 이름이 역이 아니면 세지 않는다. */
+    /**
+     * 역 이름 모양 장소를 역에 붙인 결과. hit | not_loaded | no_platform(그 이름의 역은 있는데 반경 안 승강장이 없음) |
+     * not_station(한 단어라 역 이름 모양이지만 그래프에 그런 역이 없음: "소공동", "코사이어티"). 모양부터 아니면 세지 않는다.
+     * not_station 을 따로 두는 이유(2026-12-13): 합성 호출기의 "소공동"이 no_platform 의 전부(24시간 286건 중 286)였다.
+     */
     public static final String SNAP_METRIC = "route.search.station_snap";
 
     private volatile List<Platform> platforms = List.of();
+    /** 적재된 승강장들의 이름(역 이름, 승강장 이름의 기본형). no_platform 과 not_station 을 가른다. */
+    private volatile Set<String> stationNames = Set.of();
     private volatile Instant nextLoadAt = Instant.EPOCH;
     private final AtomicBoolean loading = new AtomicBoolean(false);
 
@@ -151,7 +157,8 @@ public class OtpStationResolver {
         if (best == null) {
             best = nearest(name.key(), lat, lon, false);
         }
-        registry.counter(SNAP_METRIC, "result", best == null ? "no_platform" : "hit").increment();
+        String result = best != null ? "hit" : stationNames.contains(name.key()) ? "no_platform" : "not_station";
+        registry.counter(SNAP_METRIC, "result", result).increment();
         return best == null ? Optional.empty() : Optional.of(new Snap(best.stationId(), best.stationName()));
     }
 
@@ -219,6 +226,9 @@ public class OtpStationResolver {
     void load() {
         try {
             List<Platform> loaded = fetch();
+            Set<String> names = new HashSet<>();
+            loaded.forEach(p -> names.addAll(p.names()));
+            stationNames = Set.copyOf(names);   // platforms 보다 먼저: 목록은 있는데 이름이 비어 not_station 으로 세는 틈을 막는다
             platforms = loaded;
             nextLoadAt = clock.instant().plus(loaded.isEmpty() ? RECHECK_WHEN_EMPTY : REFRESH_AFTER_SUCCESS);
             log.info("[OTP] 역 승강장 {}개 적재(모든 노선 역 승강장 {}개, 역 판별 {})",
