@@ -10,7 +10,7 @@
 # 반영: ops/prod-sync.sh (diff → 백업 → 전송 → 바뀐 서비스만 재생성). 드리프트 검사: ops/prod-drift.sh.
 
 # 전국 graph. graph.obj · coverage-index.json 은 한 세트로만 교체한다(ROUTING_OTP_GRAPH_VERSION 과 일치해야 함).
-x-otp-coverage-mount: &otp-coverage-mount /srv/nextroute/otp/national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25/coverage-index.json:/otp/coverage-index.json:ro
+x-otp-coverage-mount: &otp-coverage-mount /srv/nextroute/otp/national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25-tagofix/coverage-index.json:/otp/coverage-index.json:ro
 
 x-prod-app-environment: &prod-app-environment
   # OTP 가 기본 경로 엔진(전국, 제주 제외).
@@ -18,7 +18,7 @@ x-prod-app-environment: &prod-app-environment
   ROUTING_PROVIDER_DEFAULT_PROVIDER: OTP
   # P3 pfaedle 형상. graphVersion 은 coverage-index.json 의 값과 반드시 같아야 하며
   # (다르면 기동 로그 WARN + 전량 STREET_FALLBACK), graph.obj 와 한 세트로만 교체한다.
-  ROUTING_OTP_GRAPH_VERSION: national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25
+  ROUTING_OTP_GRAPH_VERSION: national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25-tagofix
   ROUTING_OTP_COVERAGE_INDEX_PATH: file:/otp/coverage-index.json
   ROUTING_OTP_SHAPES_ENABLED: "true"
   # 검색 좌표 보정(search-point-snap). api, worker 공통. 켜기 전에 V81 적재(tools/search-point-snap/load_osm_snap_data.sh).
@@ -152,7 +152,7 @@ services:
     image: local/nextroute-otp:20260920-h-only-9dbfb229b868
     volumes: !override
       # graph.obj 만 file-mount — dir 통째 mount 하면 이미지에 구운 otp-config.json 이 가려진다.
-      - /srv/nextroute/otp/national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25/graph.obj:/var/opentripplanner/graph.obj:ro
+      - /srv/nextroute/otp/national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25-tagofix/graph.obj:/var/opentripplanner/graph.obj:ro
       - /srv/nextroute/otp/experiment-artifacts/20260930-national-shaped:/var/opentripplanner/experiment-artifacts
     environment:
       JAVA_TOOL_OPTIONS: >-

@@ -838,7 +838,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             rr["loopPartial" if how != "loopExtended" else "loopExtended"] += 1
         shape_id = new_shape_id(f"{SHAPE_TAG}_{route9}_{a}_{b}", g.line.cut(meas[0], meas[-1]))
         out = []
-        rewritten_sts[tid] = (route9, sts, how)
+        rewritten_sts[tid] = (route9, sts, how, old9)
         for k, (s, (arr, dep, anchor)) in enumerate(zip(sts, times)):
             sid = STOP_PREFIX + str(s["stationId"])
             if not SKIP_SHARED_STOPS:
@@ -870,7 +870,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
                     frozen.update(r[C["stop_id"]] for r in old_rows.get(tid, ()))
             memo: dict[tuple, float] = {}
             bad = []
-            for tid, (route9, sts, how) in rewritten_sts.items():
+            for tid, (route9, sts, how, _) in rewritten_sts.items():
                 key = (route9, tuple(str(s["stationId"]) for s in sts))
                 if key not in memo:
                     pts = []
@@ -883,15 +883,22 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             if not bad:
                 break
             for tid in bad:
-                route9, _, how = rewritten_sts.pop(tid)
+                route9, _, how, _ = rewritten_sts.pop(tid)
                 del new_stop_times[tid], new_trip_shape[tid]
                 rr = rep["routes"][route9]
                 rep["rewritten"] -= 1; rr["rewritten"] -= 1
                 rep["spanHow"][how] -= 1
                 rep["unchanged"]["stopOffLineFrozen"] += 1; rr["unchanged"] += 1
         covered = {}
-        for tid, (route9, sts, _) in rewritten_sts.items():
-            covered.setdefault(route9, set()).update(str(s["stationId"]) for s in sts)
+        for rr in rep["routes"].values():      # recount from the trips that stayed rewritten
+            for k in ("stopsAdded", "stopsDropped"):
+                rr.pop(k, None)
+        for tid, (route9, sts, _, old9) in rewritten_sts.items():
+            new9 = [str(s["stationId"]) for s in sts]
+            rr = rep["routes"][route9]
+            rr["stopsAdded"] = max(rr["stopsAdded"], len(set(new9) - set(old9)))
+            rr["stopsDropped"] = max(rr["stopsDropped"], len(set(old9) - set(new9)))
+            covered.setdefault(route9, set()).update(new9)
             for s in sts:
                 sid = STOP_PREFIX + str(s["stationId"])
                 station_votes[sid][(round(float(s["y"]), 6), round(float(s["x"]), 6))] += 1
