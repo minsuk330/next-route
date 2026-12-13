@@ -79,7 +79,7 @@ class OtpStationResolverWarmUpTest {
     }
 
     @Test
-    @DisplayName("지표: 목록이 아직 없으면 not_loaded, 승강장이 반경 밖이면 no_platform, 역 이름이 아니면 세지 않는다")
+    @DisplayName("지표: 목록이 아직 없으면 not_loaded, 승강장이 반경 밖이면 no_platform, 그런 역이 없으면 not_station, 역 이름 모양이 아니면 세지 않는다")
     void snapOutcomeMetric() throws Exception {
         enqueueStations();
         assertThat(resolver.snap(37.56, 126.97, "가역")).isEmpty();      // 목록 없음 → 백그라운드 적재 시작
@@ -90,8 +90,13 @@ class OtpStationResolverWarmUpTest {
             Thread.sleep(10);
         }
         assertThat(count("no_platform")).isGreaterThanOrEqualTo(1);
-        double before = count("hit") + count("no_platform") + count("not_loaded");
+        assertThat(count("not_station")).isZero();
+        double noPlatform = count("no_platform");
+        assertThat(resolver.snap(37.56, 126.97, "소공동")).isEmpty();   // 한 단어라 역 이름 모양, 그런 역은 없음
+        assertThat(count("not_station")).isEqualTo(1);
+        assertThat(count("no_platform")).isEqualTo(noPlatform);
+        double before = count("hit") + count("no_platform") + count("not_loaded") + count("not_station");
         resolver.snap(37.56, 126.97, "가역 스타벅스");
-        assertThat(count("hit") + count("no_platform") + count("not_loaded")).isEqualTo(before);
+        assertThat(count("hit") + count("no_platform") + count("not_loaded") + count("not_station")).isEqualTo(before);
     }
 }
