@@ -1,5 +1,5 @@
 {
-  "graphVersion": "national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes",
+  "graphVersion": "national-nojeju-202503-cal20260729_20270115-otp278-shaped-gbis-alllines-busrt-addtrips-subwayfix-osmfix-xfer-daytypes-seoulbus-pathways3-avoid25-tagofix",
   "coveredModes": [
     "bus",
     "subway"
@@ -9,9 +9,9 @@
     "subway": {}
   },
   "counts": {
-    "busTrips": 306535,
+    "busTrips": 307255,
     "subwayTrips": 18848,
-    "shapeOk": 325383,
+    "shapeOk": 326103,
     "degraded": 0,
     "missing": 0,
     "unjudged": 0

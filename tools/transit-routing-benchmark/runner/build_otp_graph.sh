@@ -72,6 +72,11 @@ SEOUL_BUS_DIR=""    # --seoul-bus DIR: step 2i (after 2h), rewrite Seoul bus tri
                     # stations and shapes (apply_gbis_routes.py --provider seoul; cache from fetch_seoul_routes.py).
 SEOUL_NEW_ROUTES="" # --seoul-new-routes TSV: step 2j, add Seoul routes the feed lacks (add_seoul_routes.py;
                     # route_id, name, type, headway min, first HHMM, last HHMM). Needs --seoul-bus.
+TAGO_REFRESH=""     # --tago-refresh DIR: step 2l, TAGO regional routes whose stops changed since the feed (dir holds
+                    # routes.tsv from detect_tago_route_changes.py and stations.tsv, a regional_bus_route_stop dump).
+                    # Lines come from pfaedle on the TAGO station order (make_tago_lines.py), then
+                    # apply_gbis_routes.py --provider tago rewrites the listed routes only.
+TAGO_OSM="${TAGO_OSM:-data/input/south-korea-260929-nojeju-osmfix.osm.pbf}"   # step 2l pfaedle input (validated 2026-12-13)
 STATION_PATHWAYS=0  # --station-pathways: step 2k (last feed edit), exit ↔ platform and transfer pathways
                     # (add_station_pathways.py). Needs the OTP build that re-links entrances after island
                     # pruning (otp-patches/): pass OTP_JAR and OTP_JAR_SHA256 for it.
@@ -88,6 +93,7 @@ while [[ $# -gt 0 ]]; do
     --from-zip) FROM_ZIP="$2"; shift 2 ;;
     --seoul-bus) SEOUL_BUS_DIR="$2"; shift 2 ;;
     --station-pathways) STATION_PATHWAYS=1; shift ;;
+    --tago-refresh) TAGO_REFRESH="$2"; shift 2 ;;
     --seoul-new-routes) SEOUL_NEW_ROUTES="$2"; shift 2 ;;
     --input) INPUT_OVERRIDE="$2"; shift 2 ;;
     --pfaedle-config) PFAEDLE_CONFIG="$2"; shift 2 ;;
@@ -149,8 +155,8 @@ if [[ -n "$FROM_ZIP" ]]; then
   [[ -z "$GBIS_DIR$BUS_RUNTIME_COEF$BUS_SECTION_TIMES$STATION_ENTRANCES$INPUT_OVERRIDE$PFAEDLE_CONFIG" ]] \
     || { echo "--from-zip skips steps 1-2c; drop --gbis/--bus-runtime-*/--station-entrances/--input/--pfaedle-config" >&2; exit 2; }
   [[ "$SKIP_MATCH$FROM_SHAPED_ZIP" == "00" ]] || { echo "--from-zip excludes --skip-match/--from-shaped-zip" >&2; exit 2; }
-  [[ -n "$SUBWAY_CORRECTIONS$CALENDAR_END$DAY_TYPES$SEOUL_BUS_DIR" || ${#ADD_TRIPS[@]} -gt 0 || "$STATION_PATHWAYS" == "1" ]] \
-    || { echo "--from-zip needs --add-trips, --subway-corrections, --calendar-end, --day-types --seoul-bus and/or --station-pathways (else it would rebuild the same feed)" >&2; exit 2; }
+  [[ -n "$SUBWAY_CORRECTIONS$CALENDAR_END$DAY_TYPES$SEOUL_BUS_DIR$TAGO_REFRESH" || ${#ADD_TRIPS[@]} -gt 0 || "$STATION_PATHWAYS" == "1" ]] \
+    || { echo "--from-zip needs --add-trips, --subway-corrections, --calendar-end, --day-types --seoul-bus, --tago-refresh and/or --station-pathways (else it would rebuild the same feed)" >&2; exit 2; }
   [[ "$FROM_ZIP" != /* && "$FROM_ZIP" == *.gtfs.zip ]] \
     || { echo "--from-zip must be a *.gtfs.zip path relative to tools/transit-routing-benchmark" >&2; exit 2; }
   test -s "$FROM_ZIP" || { echo "--from-zip not found: $FROM_ZIP" >&2; exit 2; }
@@ -214,6 +220,13 @@ if [[ "$STATION_PATHWAYS" == "1" ]]; then
   [[ "$(basename "$OTP_JAR")" == *entrance-relink* ]] \
     || { echo "--station-pathways needs the entrance-relink OTP build: set OTP_JAR and OTP_JAR_SHA256 (see otp-patches/)" >&2; exit 2; }
   SHAPED_ZIP="${SHAPED_ZIP%.gtfs.zip}-pathways.gtfs.zip"
+fi
+if [[ -n "$TAGO_REFRESH" ]]; then
+  [[ "$PROFILE" == "national" ]] || { echo "--tago-refresh is national-only" >&2; exit 2; }
+  test -s "$TAGO_REFRESH/routes.tsv" && test -s "$TAGO_REFRESH/stations.tsv" \
+    || { echo "--tago-refresh needs routes.tsv and stations.tsv in $TAGO_REFRESH" >&2; exit 2; }
+  [[ -f "$TAGO_OSM" && $(stat -L -f %z "$TAGO_OSM") -gt 50000000 ]] || { echo "TAGO_OSM missing or too small: $TAGO_OSM" >&2; exit 2; }
+  SHAPED_ZIP="${SHAPED_ZIP%.gtfs.zip}-tagofix.gtfs.zip"
 fi
 if [[ -n "$FROM_ZIP" ]]; then
   [[ "$SHAPED_ZIP" != "$FROM_ZIP" && "$SHAPED_ZIP" != "$SOURCE_SHAPED_ZIP" ]] \
@@ -404,6 +417,26 @@ if [[ -n "$SEOUL_NEW_ROUTES" ]]; then
   python3 runner/add_seoul_routes.py "$step_in" "$BUILD/seoulnew.gtfs.zip" \
     --source "$SEOUL_BUS_DIR" --routes "$SEOUL_NEW_ROUTES" --report "$DEPLOY_DIR/seoul-new-routes-report.json"
   stage_done "$step_in" "$BUILD/seoulnew.gtfs.zip"
+fi
+
+if [[ -n "$TAGO_REFRESH" ]]; then
+  echo "== step 2l: TAGO route refresh ($TAGO_REFRESH: routes.tsv sha256 $(shasum -a 256 "$TAGO_REFRESH/routes.tsv" | awk '{print $1}'), stations.tsv sha256 $(shasum -a 256 "$TAGO_REFRESH/stations.tsv" | awk '{print $1}')) =="
+  step_in="$(stage_in "$BUILD/pre-tago.gtfs.zip")"
+  TAGO_LINES="$BUILD/tago-lines"; TAGO_SRC="$BUILD/tago-source"
+  rm -rf "$TAGO_LINES" "$TAGO_SRC"; mkdir -p "$TAGO_LINES/gtfs-out" "$TAGO_SRC"
+  cp "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/stations.tsv" "$TAGO_SRC/"
+  # shape_only routes keep the feed's stops: their line is matched on those stops (--feed)
+  python3 runner/make_tago_lines.py prepare --source "$TAGO_SRC" --feed "$step_in" --out "$TAGO_LINES/gtfs-in"
+  docker run --rm --platform linux/amd64 -v "$HERE/$TAGO_LINES:/data" -v "$HERE/$TAGO_OSM:/data/roads.osm.pbf:ro" -w /data \
+    "$PFAEDLE_IMAGE" -m bus -x /data/roads.osm.pbf -i /data/gtfs-in -o /data/gtfs-out
+  python3 runner/make_tago_lines.py collect --pfaedle-out "$TAGO_LINES/gtfs-out" --lines "$TAGO_SRC/lines"
+  python3 runner/apply_gbis_routes.py "$step_in" "$BUILD/tago.gtfs.zip" --provider tago --source "$TAGO_SRC" \
+    --report "$DEPLOY_DIR/tago-refresh-report.json"
+  # OTP drops a shape (straight hops) when a stop sits > 150 m off it. The step keeps such trips old and
+  # freezes the stops they use; fail if any trip of a listed route is newly over the limit anyway.
+  python3 runner/check_stop_shape_distance.py "$BUILD/tago.gtfs.zip" --routes "$TAGO_SRC/routes.tsv" --baseline "$step_in" \
+    --fail-over --report "$DEPLOY_DIR/tago-stop-shape-check.json"
+  stage_done "$step_in" "$BUILD/tago.gtfs.zip"
 fi
 
 if [[ "$STATION_PATHWAYS" == "1" ]]; then
