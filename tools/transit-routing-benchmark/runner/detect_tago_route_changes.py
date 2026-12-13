@@ -115,6 +115,12 @@ def compare(tago: dict[str, dict], feed: dict[str, dict]) -> list[dict]:
     return out
 
 
+def flag(rows: list[dict], min_far_new: int, exclude: tuple[str, ...]) -> list[dict]:
+    """Routes to refresh: at least min_far_new far stops, county feeds excluded."""
+    return sorted((r for r in rows if r["farNew"] >= min_far_new and not r["rid"].startswith(exclude)),
+                  key=lambda r: r["rid"])
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--tago-stops", type=Path, required=True)
@@ -127,8 +133,7 @@ def main() -> int:
     a = p.parse_args()
     rows = compare(load_tago(a.tago_stops), load_feed(a.feed))
     excl = tuple(x for x in a.exclude_prefix.split(",") if x)
-    flagged = sorted((r for r in rows if r["farNew"] >= a.min_far_new and not r["rid"].startswith(excl)),
-                     key=lambda r: r["rid"])
+    flagged = flag(rows, a.min_far_new, excl)
     a.report.write_text(json.dumps({"compared": len(rows), "flagged": len(flagged),
                                     "flaggedExcluded": sum(1 for r in rows if r["farNew"] >= a.min_far_new
                                                            and r["rid"].startswith(excl)),

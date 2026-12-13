@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import csv
+import hashlib
 import io
 import json
 import math
@@ -607,12 +608,18 @@ def choose_span_tago(g: Gbis, old_ids: list[str], old_xy: list[tuple[float, floa
     whole direction (half) of the TAGO list it shares most stops with, so a route
     extended past the old end gets the new end; an old trip covering less than
     ``HALF_COVER_MIN`` of that half is a short run and keeps choose_span."""
-    if round_trip:
-        return choose_span(g, None, old_ids, old_xy, True)
     n = len(g.stations)
     if n < 2:
         return None
     sxy = [_to_m(s["y"], s["x"]) for s in g.stations]
+    if round_trip:
+        span = choose_span(g, None, old_ids, old_xy, True)
+        if (span is not None and (span[0], span[1]) != (0, n - 1)
+                and math.dist(sxy[0], sxy[-1]) <= LOOP_M):
+            # the TAGO loop now starts/ends elsewhere (terminus moved or loop extended):
+            # run the whole loop; the old end time no longer belongs to the new end
+            return 0, n - 1, "loopExtended"
+        return span
     if g.turn is not None and 0 < g.turn < n:
         halves = [(0, g.turn - 1), (g.turn, n - 1)]
     elif math.dist(sxy[0], sxy[-1]) <= LOOP_M:
@@ -701,6 +708,20 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
            "spanHow": Counter(), "spanLengthRejected": 0, "timeRejected": 0, "routes": {}, "stopResidualM": [], "shapeOnlyResidualM": [],
            "gbisMissingRoutes": [], "shapeOnlyListed": 0, "timeBySpeed": 0}
     covered: dict[str, set[str]] = {}
+    rewritten_sts: dict[str, tuple[str, list[dict], str]] = {}
+    existing_shape_ids = set(shape_users)
+
+    def new_shape_id(base: str, pts: list[tuple[float, float, float]]) -> str:
+        """tago: the id carries a hash of the line, so re-running on an already refreshed feed
+        reuses an identical existing shape instead of appending a second copy under its id."""
+        sid = base
+        if SKIP_SHARED_STOPS:
+            h = hashlib.sha1(repr([(round(la, 6), round(lo, 6)) for la, lo, _ in pts]).encode()).hexdigest()[:8]
+            sid = f"{base}_{h}"
+        if not (SKIP_SHARED_STOPS and sid in existing_shape_ids):
+            new_shapes.setdefault(sid, pts)
+        return sid
+
     for tid, (route9, suffix) in gg_trip.items():
         rows = old_rows.get(tid)
         if not rows:
@@ -748,7 +769,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             meas = g.station_meas[a:b + 1]
             if meas[-1] <= meas[0]:
                 times = None
-            elif TIME_BY_SPEED and not is_loop:
+            elif TIME_BY_SPEED and (not is_loop or how == "loopExtended"):
                 times = synthesize_by_speed(old_times, old_len, meas)
                 rep["timeBySpeed"] += times is not None
             else:
@@ -785,8 +806,8 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
                 rr["unchanged"] += 1
                 rr["shapeOnlyOffLineMaxM"] = max(rr["shapeOnlyOffLineMaxM"], round(max(resid)))
                 continue
-            shape_id = f"{SHAPE_TAG}_{route9}_s{round(meas[0])}_{round(meas[-1])}"
-            new_shapes.setdefault(shape_id, g.line.cut(meas[0], meas[-1]))
+            shape_id = new_shape_id(f"{SHAPE_TAG}_{route9}_s{round(meas[0])}_{round(meas[-1])}",
+                                    g.line.cut(meas[0], meas[-1]))
             out = []
             for r, m in zip(rows, meas):
                 d = dict(zip(st_hdr, r))
@@ -813,13 +834,16 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
                 rr["stopOffLineMaxM"] = max(rr["stopOffLineMaxM"], round(max(off)))
                 continue
         rep["spanHow"][how] += 1
-        shape_id = f"{SHAPE_TAG}_{route9}_{a}_{b}"
-        new_shapes.setdefault(shape_id, g.line.cut(meas[0], meas[-1]))
+        if how == "loopExtended" or (TIME_BY_SPEED and is_loop and (a, b) != (0, len(g.stations) - 1)):
+            rr["loopPartial" if how != "loopExtended" else "loopExtended"] += 1
+        shape_id = new_shape_id(f"{SHAPE_TAG}_{route9}_{a}_{b}", g.line.cut(meas[0], meas[-1]))
         out = []
+        rewritten_sts[tid] = (route9, sts, how)
         for k, (s, (arr, dep, anchor)) in enumerate(zip(sts, times)):
             sid = STOP_PREFIX + str(s["stationId"])
-            station_votes[sid][(round(float(s["y"]), 6), round(float(s["x"]), 6))] += 1
-            station_name.setdefault(sid, str(s.get("stationName", "")).strip())
+            if not SKIP_SHARED_STOPS:
+                station_votes[sid][(round(float(s["y"]), 6), round(float(s["x"]), 6))] += 1
+                station_name.setdefault(sid, str(s.get("stationName", "")).strip())
             out.append({"trip_id": tid, "arrival_time": fmt_time(arr), "departure_time": fmt_time(dep),
                         "stop_id": sid, "stop_sequence": str(k + 1), "pickup_type": "0", "drop_off_type": "0",
                         "shape_dist_traveled": f"{meas[k] - meas[0]:.3f}", "timepoint": "1" if anchor else "0"})
@@ -834,6 +858,48 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
         rr["listStations"] = len({str(s["stationId"]) for s in g.stations})
         rep["stopResidualM"].extend(g.station_resid[a:b + 1])
 
+    frozen = other_stops
+    if SKIP_SHARED_STOPS:
+        # tago: a stop is frozen (keeps its old coordinate) when a trip outside the list or a
+        # listed trip left on its old shape uses it.  Freezing can push a rewritten trip's stop
+        # off its new line, which reverts that trip and may freeze more stops: repeat until stable.
+        while True:
+            frozen = set(other_stops)
+            for tid in gg_trip:
+                if tid not in rewritten_sts:
+                    frozen.update(r[C["stop_id"]] for r in old_rows.get(tid, ()))
+            memo: dict[tuple, float] = {}
+            bad = []
+            for tid, (route9, sts, how) in rewritten_sts.items():
+                key = (route9, tuple(str(s["stationId"]) for s in sts))
+                if key not in memo:
+                    pts = []
+                    for s in sts:
+                        sid = STOP_PREFIX + str(s["stationId"])
+                        pts.append(stop_xy[sid] if sid in frozen and sid in stop_xy else _to_m(s["y"], s["x"]))
+                    memo[key] = max(monotone_measures(gbis_cache[route9].line, pts)[1])
+                if memo[key] > OFF_LINE_M:
+                    bad.append(tid)
+            if not bad:
+                break
+            for tid in bad:
+                route9, _, how = rewritten_sts.pop(tid)
+                del new_stop_times[tid], new_trip_shape[tid]
+                rr = rep["routes"][route9]
+                rep["rewritten"] -= 1; rr["rewritten"] -= 1
+                rep["spanHow"][how] -= 1
+                rep["unchanged"]["stopOffLineFrozen"] += 1; rr["unchanged"] += 1
+        covered = {}
+        for tid, (route9, sts, _) in rewritten_sts.items():
+            covered.setdefault(route9, set()).update(str(s["stationId"]) for s in sts)
+            for s in sts:
+                sid = STOP_PREFIX + str(s["stationId"])
+                station_votes[sid][(round(float(s["y"]), 6), round(float(s["x"]), 6))] += 1
+                station_name.setdefault(sid, str(s.get("stationName", "")).strip())
+        live = set(new_trip_shape.values())
+        for sid in list(new_shapes):
+            if sid not in live:
+                del new_shapes[sid]
     for route9, ids in covered.items():
         rep["routes"][route9]["coveredStations"] = len(ids)
 
@@ -843,7 +909,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
     for r in stops_rows:
         sid = r[S["stop_id"]]
         if sid in station_votes:
-            if SKIP_SHARED_STOPS and sid in other_stops:
+            if SKIP_SHARED_STOPS and sid in frozen:
                 kept_shared += 1
                 continue
             if REFRESH_NAMES and station_name.get(sid) and r[S["stop_name"]] != station_name[sid]:
@@ -873,6 +939,9 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
     # shapes no longer used by any trip
     for tid, sid in new_trip_shape.items():
         shape_users[trip_shape[tid]] -= 1
+    for sid in new_trip_shape.values():
+        if SKIP_SHARED_STOPS and sid in existing_shape_ids:   # tago re-run: identical shape already in the feed
+            shape_users[sid] += 1
     dropped_shapes = {s for s in gg_shapes if shape_users[s] <= 0}
 
     # write

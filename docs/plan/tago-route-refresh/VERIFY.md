@@ -58,3 +58,37 @@ A~E 고침
 3, 8, A~E 닫힘. 집계 loopcount.py 재실행 일치(171, 2,416 = 왕복 1,471 + 비왕복 945, 노선 72/89/10).
 참고: loopcount.py 거리 근사가 _to_m 과 달라 300m 언저리 분류 몇 개 다를 수 있음 → 구현 보고서 실제 분류 수를 노트에. jar, OSM 재현 가정은 8a 에서 드러남.
 verify-spec: PASS
+
+## verify-code 1차 (HEAD 5a1a58e7, Opus 검증자)
+
+### 지적
+1 | major | 실행함 | apply_gbis_routes.py:610-611 | 왕복 운행은 choose_span 이 옛 첫/끝 id 사이만 골라, TAGO 목록이 양 끝 밖으로 늘어난 노선은 연장 구간을 소리 없이 잃음. PLAN:25 loopPartial 보고 미구현. 재현 probe_kub.py: `n 44 old 34 is_loop True oldFirstIdx 5 oldLastIdx 38 / span (5, 38, 'id')`. 다시 감지 시 남는 KUB 10개가 전부 covered = list - 10 꼴 | 목록 전체를 고르고 시각은 속도식, 적어도 loopPartial 보고
+2 | major | 실행함 | apply_gbis_routes.py:843-858, check_stop_shape_distance.py:34, build_otp_graph.sh:435 | 목록 노선만 쓰는 정류장은 other_stops 밖이라, 그대로 둔 운행(shapeOnlyOffLine, stopOffLine, noGbis, unknownStop)의 정류장이 TAGO 좌표로 이동, 옛 shape 에서 150m 넘게 떨어져 OTP 가 선을 버림. 검사 도구는 tago_ shape 만 봐서 못 잡음. 재현: `T2 stop->old2 shape residual m [0, 199, 0] / check exit 0`. 실데이터에선 새로 넘은 운행 0건 | 그대로 둔 목록 운행의 정류장 고정 + 검사가 목록 노선의 모든 운행을 보게
+3 | minor | 실행함 | apply_gbis_routes.py:816, :874-876 | 이미 tagofix 된 feed 에 다시 적용하면 같은 이름 shape 에 옛 행이 남고 새 행이 덧붙어 shape_pt_sequence 중복 | shape id 에 내용 해시
+
+### 합격 기준 표 (DONE 아닌 줄)
+3 | PARTIAL | 다시 감지 54개 중 27개는 전부 rewritten. 18개는 목록 덮은 비율 0.57~0.93(지적 1 때문)
+5 | PARTIAL | 노트 "기준 5"는 check_stop_shape_distance 결과. coverage-index degraded 0, missing 0 이지만 노트 기록, 커밋 없음
+6 | MISSING | graph.obj 없음, 8a 기준선 빌드 기록 없음
+7 | MISSING | 로컬 OTP 확인 기록 없음
+8 | MISSING | 교체 뒤 항목
+참고: 기준 1 은 220 tests, failures=2(SubwayTable, 기존 무관). 노트 217 과 다름
+
+### 경계 표 MISSING
+왕복 시각 유지, make_tago_lines.feed_patterns, shapeOnlyOffLine 가드, check --fail-over 빌드 중단, configure("tago") 목록 없음 ValueError, TAGO_REFRESH/TAGO_OSM 기본값(셸), detect 군 단위 제외
+
+### 계획과 다른 것
+정류장 원천 DB 덤프(노트 기록), GPS 수집, 비교, watch 스크립트 추가(계획은 정기 감지 범위 밖), 가드 2개와 검사 도구 추가, 옵션 --tago-refresh DIR 하나, 목록 경로 config/otp-national/tago-refresh/routes.tsv, GPS 자료 저장소 사본 없음
+
+### 확인 못 함
+tagofix zip 이 HEAD 코드로 만들어졌는지(보고서 01:35, 커밋 01:40:49, zip 01:41), 그래프 빌드 경고와 운영 확인, tago_route_watch.sh(VPS 필요)
+
+verify-code: FAIL 5a1a58e71ed51462c3ceaaf9caef40d945d078f9
+
+### 처리 (1차)
+1 고침 — choose_span_tago: 왕복인데 고른 구간이 목록 전체가 아니고 TAGO 목록 자체가 닫힌 고리(첫/끝 LOOP_M 이내)면 전체 목록을 "loopExtended" 로 고르고 시각은 속도식. 노선별 loopExtended 수 보고. probe_kub.py → `span (0, 43, 'loopExtended')`. 테스트 test_round_trip_whose_loop_grew_runs_the_whole_loop
+2 고침 — tago 는 다시 쓰기 결정 뒤 "그대로 둔 목록 운행이 쓰는 정류장"까지 frozen 으로 고정. 고정 때문에 새 선에서 150m 넘게 떨어지는 다시 쓴 운행은 되돌림(stopOffLineFrozen), 안정될 때까지 반복. 정류장 좌표 표(station_votes)는 최종 다시 쓴 운행에서만 모음. check_stop_shape_distance 에 --routes(목록 노선의 모든 운행), --baseline(입력 feed 에서 이미 넘던 운행 제외) 추가, 빌드 2l 이 둘 다 씀. repro_moved_stop_same_route.py → `residual [0, 0, 0]`. 테스트 test_stop_of_a_kept_trip_is_frozen..., CheckStopShapeTest
+3 고침 — tago shape id 에 선 좌표 sha1 8자리. 같은 id 가 feed 에 이미 있으면 새 행을 쓰지 않고 그 shape 를 재사용(사용자 수 보정). 테스트 test_rerun_on_refreshed_feed_does_not_duplicate_shape_rows
+경계 MISSING 보강 — shapeOnlyOffLine, configure ValueError, detect 군 단위 제외(flag 함수로 분리), feed_patterns, --fail-over 종료 코드 테스트 추가. 왕복 시각 유지는 기존 TagoEndToEnd 의 loop 경로가 synthesize_times 를 탐. 셸 기본값은 테스트 없음(기각: 셸, bash -n 과 빌드 로그로 확인)
+계획과 다른 것 — GPS 자료 사본 data/tago-gps-20261213/(pos.jsonl.gz, routes.json, gps-compare.json) 추가. 나머지는 노트에 기록된 의도된 변경
+확인 못 함(zip 과 HEAD 불일치) — 수정 커밋으로 빌드를 처음부터 다시 돌림(2l 포함)

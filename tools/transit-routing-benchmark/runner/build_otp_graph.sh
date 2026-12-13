@@ -432,8 +432,10 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   python3 runner/make_tago_lines.py collect --pfaedle-out "$TAGO_LINES/gtfs-out" --lines "$TAGO_SRC/lines"
   python3 runner/apply_gbis_routes.py "$step_in" "$BUILD/tago.gtfs.zip" --provider tago --source "$TAGO_SRC" \
     --report "$DEPLOY_DIR/tago-refresh-report.json"
-  # OTP drops a shape (straight hops) when a stop sits > 150 m off it; the step keeps such trips old, so 0 here
-  python3 runner/check_stop_shape_distance.py "$BUILD/tago.gtfs.zip" --fail-over --report "$DEPLOY_DIR/tago-stop-shape-check.json"
+  # OTP drops a shape (straight hops) when a stop sits > 150 m off it. The step keeps such trips old and
+  # freezes the stops they use; fail if any trip of a listed route is newly over the limit anyway.
+  python3 runner/check_stop_shape_distance.py "$BUILD/tago.gtfs.zip" --routes "$TAGO_SRC/routes.tsv" --baseline "$step_in" \
+    --fail-over --report "$DEPLOY_DIR/tago-stop-shape-check.json"
   stage_done "$step_in" "$BUILD/tago.gtfs.zip"
 fi
 

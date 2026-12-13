@@ -215,6 +215,151 @@ class OffLineGuardTest(unittest.TestCase):
         self.assertEqual(trips["T1"], "old1")
 
 
+def _feed(tmp: Path, stops, stop_times, trips, shapes, routes=("XXB100", "XXB200")) -> Path:
+    inp = tmp / "in.zip"
+    with zipfile.ZipFile(inp, "w") as z:
+        z.writestr("routes.txt", "route_id\n" + "".join(f"BR_TAGO_{r}\n" for r in routes))
+        z.writestr("trips.txt", _csv([["route_id", "service_id", "trip_id", "shape_id"]] + trips))
+        z.writestr("stops.txt", _csv([["stop_id", "stop_name", "stop_lat", "stop_lon"]] + stops))
+        z.writestr("stop_times.txt", _csv([["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence",
+                                             "shape_dist_traveled"]] + stop_times))
+        z.writestr("shapes.txt", _csv([["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"]] + shapes))
+    return inp
+
+
+def _src(tmp: Path, listed: str, stations, line) -> Path:
+    src = tmp / "src"
+    (src / "lines").mkdir(parents=True)
+    (src / "routes.tsv").write_text(listed)
+    (src / "stations.tsv").write_text("\n".join("\t".join(r) for r in stations) + "\n")
+    (src / "lines" / "XXB100.line.json").write_text(json.dumps({"points": line}))
+    return src
+
+
+def _run(inp, src, tmp):
+    ag.configure("tago", src / "routes.tsv")
+    try:
+        return ag.run(inp, tmp / "out.zip", src, tmp / "rep.json")
+    finally:
+        ag.configure("gbis")
+
+
+def _read(path: Path, name: str):
+    return list(csv.DictReader(io.TextIOWrapper(zipfile.ZipFile(path).open(name), encoding="utf-8")))
+
+
+class TagoFixesTest(unittest.TestCase):
+    """verify-code 1st round: loop extension, frozen stops of kept trips, shape id re-run."""
+
+    def test_round_trip_whose_loop_grew_runs_the_whole_loop(self):
+        tmp = Path(tempfile.mkdtemp())
+        # TAGO loop N0..N5 (N5 ~30 m from N0); the old loop ran N1..N4 (N4 ~170 m from N1), i.e. the
+        # terminus moved out to N0 (like KUB352000073: old ids sit at TAGO index 5..38 of 44)
+        pts = [(LAT, lon(0)), (LAT, lon(1)), (LAT, lon(2)), (LAT + 0.004, lon(2)), (LAT + 0.0015, lon(1)), (LAT + 0.0003, lon(0))]
+        stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{la}", f"{lo}", f"s{k}", "", "f", "1"] for k, (la, lo) in enumerate(pts)]
+        src = _src(tmp, "XXB100\t99\t1\t12\t0\tstops\n", stations, [[la, lo] for la, lo in pts])
+        stops = [[f"BS_TAGO_XXN{k}", "", f"{la:.6f}", f"{lo:.6f}"] for k, (la, lo) in enumerate(pts)]
+        st = [["T1", "07:00:00", "07:00:00", "BS_TAGO_XXN1", "1", "0"], ["T1", "07:05:00", "07:05:10", "BS_TAGO_XXN2", "2", "360"],
+              ["T1", "07:10:00", "07:10:10", "BS_TAGO_XXN3", "3", "800"], ["T1", "07:15:00", "07:15:00", "BS_TAGO_XXN4", "4", "1150"]]
+        inp = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "old1"]], [["old1", "36", "127", "1"], ["old1", "36", "127.01", "2"]], ("XXB100",))
+        rep = _run(inp, src, tmp)
+        self.assertEqual(rep["spanHow"].get("loopExtended"), 1)
+        ids = [r["stop_id"] for r in _read(tmp / "out.zip", "stop_times.txt") if r["trip_id"] == "T1"]
+        self.assertEqual(ids, [f"BS_TAGO_XXN{k}" for k in range(6)])
+
+    def test_stop_of_a_kept_trip_is_frozen_and_reverts_the_trip_it_would_push_off(self):
+        tmp = Path(tempfile.mkdtemp())
+        north = 0.0018   # TAGO says XXN2 is now ~200 m north
+        stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{LAT + (north if k == 2 else 0)}", f"{lon(k)}", f"s{k}", "0", "f", "1"] for k in range(5)]
+        line = [[LAT, lon(0)], [LAT, lon(1)], [LAT + north, lon(2)], [LAT, lon(3)], [LAT, lon(4)]]
+        src = _src(tmp, "XXB100\t99\t1\t12\t0\tstops\n", stations, line)
+        stops = [[f"BS_TAGO_XXN{k}", "", f"{LAT:.6f}", f"{lon(k):.6f}"] for k in range(4)]
+        st = [["T1", f"07:0{k}:00", f"07:0{k}:00", f"BS_TAGO_XXN{k}", str(k + 1), str(k * 360.0)] for k in range(4)]
+        # T2: same route, timetable too slow for any span -> kept; it uses XXN2
+        st += [["T2", f"08:0{k}:00", f"08:0{k}:00", f"BS_TAGO_XXN{k}", str(k + 1), str(k * 3000.0)] for k in (1, 2, 3)]
+        inp = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "old1"], ["BR_TAGO_XXB100", "B1", "T2", "old2"]],
+                    [["old1", "36", "127", "1"], ["old1", "36", "127.012", "2"], ["old2", "36", "127.004", "1"], ["old2", "36", "127.012", "2"]])
+        rep = _run(inp, src, tmp)
+        xy = {r["stop_id"]: r for r in _read(tmp / "out.zip", "stops.txt")}
+        self.assertEqual(xy["BS_TAGO_XXN2"]["stop_lat"], f"{LAT:.6f}")      # not moved: T2 still uses it
+        self.assertEqual(rep["rewritten"], 0)
+        self.assertEqual(rep["unchanged"].get("stopOffLineFrozen"), 1)       # T1 would leave XXN2 200 m off
+
+    def test_rerun_on_refreshed_feed_does_not_duplicate_shape_rows(self):
+        tmp = Path(tempfile.mkdtemp())
+        stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{LAT}", f"{lon(k)}", f"s{k}", "0", "f", "1"] for k in range(5)]
+        src = _src(tmp, "XXB100\t99\t1\t12\t0\tstops\n", stations, [[LAT, lon(0)], [LAT, lon(4)]])
+        stops = [[f"BS_TAGO_XXN{k}", "", f"{LAT:.6f}", f"{lon(k):.6f}"] for k in range(5)]
+        st = [["T1", f"07:0{k}:00", f"07:0{k}:10", f"BS_TAGO_XXN{k}", str(k + 1), str(k * 360.0)] for k in range(4)]
+        inp = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "old1"]], [["old1", "36", "127", "1"], ["old1", "36", "127.012", "2"]], ("XXB100",))
+        _run(inp, src, tmp)
+        first = tmp / "first.zip"
+        (tmp / "out.zip").rename(first)
+        _run(first, src, tmp)
+        rows = _read(tmp / "out.zip", "shapes.txt")
+        seqs = [(r["shape_id"], r["shape_pt_sequence"]) for r in rows]
+        self.assertEqual(len(seqs), len(set(seqs)))
+        sid = {r["trip_id"]: r["shape_id"] for r in _read(tmp / "out.zip", "trips.txt")}["T1"]
+        self.assertTrue(any(r["shape_id"] == sid for r in rows))
+
+    def test_shape_only_trip_off_the_new_line_is_kept(self):
+        tmp = Path(tempfile.mkdtemp())
+        stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{LAT}", f"{lon(k)}", f"s{k}", "0", "f", "1"] for k in range(3)]
+        src = _src(tmp, "XXB100\t99\t1\t0\t0\tshape_only\n", stations, [[LAT, lon(0)], [LAT, lon(2)]])
+        stops = [["BS_TAGO_XXN0", "", f"{LAT:.6f}", f"{lon(0):.6f}"], ["BS_TAGO_XXN1", "", f"{LAT + 0.003:.6f}", f"{lon(1):.6f}"],
+                 ["BS_TAGO_XXN2", "", f"{LAT:.6f}", f"{lon(2):.6f}"]]
+        st = [["T1", f"07:0{k}:00", f"07:0{k}:00", f"BS_TAGO_XXN{k}", str(k + 1), str(k * 360.0)] for k in range(3)]
+        inp = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "old1"]], [["old1", "36", "127", "1"], ["old1", "36", "127.008", "2"]], ("XXB100",))
+        rep = _run(inp, src, tmp)
+        self.assertEqual(rep["unchanged"].get("shapeOnlyOffLine"), 1)
+        self.assertEqual({r["trip_id"]: r["shape_id"] for r in _read(tmp / "out.zip", "trips.txt")}["T1"], "old1")
+
+    def test_configure_tago_needs_the_list(self):
+        with self.assertRaises(ValueError):
+            ag.configure("tago")
+        ag.configure("gbis")
+
+
+class DetectFlagTest(unittest.TestCase):
+    def test_threshold_and_county_exclusion(self):
+        rows = [{"rid": "BSB1", "farNew": 10}, {"rid": "BSB2", "farNew": 9}, {"rid": "TSB1", "farNew": 40}, {"rid": "CNB1", "farNew": 12}]
+        self.assertEqual([r["rid"] for r in dt.flag(rows, 10, ("TSB", "CNB", "MYB"))], ["BSB1"])
+
+
+class CheckStopShapeTest(unittest.TestCase):
+    def test_baseline_only_counts_new_problems(self):
+        import check_stop_shape_distance as ck
+        tmp = Path(tempfile.mkdtemp())
+        stops = [["A", "", "36.000000", "127.000000"], ["B", "", "36.003000", "127.004000"], ["C", "", "36.000000", "127.008000"]]
+        st = [["T1", "07:00:00", "07:00:00", s, str(k + 1), "0"] for k, s in enumerate("ABC")]
+        trips = [["BR_TAGO_XXB100", "B1", "T1", "sh"]]
+        shapes = [["sh", "36", "127", "1"], ["sh", "36", "127.008", "2"]]
+        feed = _feed(tmp, stops, st, trips, shapes, ("XXB100",))
+        w = ck.worst_by_trip(feed, {"XXB100"}, "tago_")
+        self.assertGreater(w["T1"][1], 150)     # B is ~330 m off: over in both feeds -> not counted with --baseline
+        routes = tmp / "r.tsv"
+        routes.write_text("XXB100\t99\n")
+        import subprocess
+        p = subprocess.run([sys.executable, str(Path(ck.__file__)), str(feed), "--routes", str(routes), "--baseline", str(feed),
+                            "--fail-over"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        p = subprocess.run([sys.executable, str(Path(ck.__file__)), str(feed), "--routes", str(routes), "--fail-over"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+
+
+class FeedPatternsTest(unittest.TestCase):
+    def test_longest_trip_stops_per_shape_only_route(self):
+        tmp = Path(tempfile.mkdtemp())
+        stops = [[f"BS_TAGO_XXN{k}", f"n{k}", f"{LAT:.6f}", f"{lon(k):.6f}"] for k in range(3)]
+        st = [["T1", "07:00:00", "07:00:00", "BS_TAGO_XXN0", "1", "0"], ["T1", "07:01:00", "07:01:00", "BS_TAGO_XXN1", "2", "0"],
+              ["T2", "08:00:00", "08:00:00", "BS_TAGO_XXN0", "1", "0"], ["T2", "08:01:00", "08:01:00", "BS_TAGO_XXN1", "2", "0"],
+              ["T2", "08:02:00", "08:02:00", "BS_TAGO_XXN2", "3", "0"]]
+        feed = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "s"], ["BR_TAGO_XXB100", "B1", "T2", "s"]], [["s", "36", "127", "1"]], ("XXB100",))
+        pat = ml.feed_patterns(feed, {"XXB100"})
+        self.assertEqual([s for s, *_ in pat["XXB100"]], ["BS_TAGO_XXN0", "BS_TAGO_XXN1", "BS_TAGO_XXN2"])
+
+
 class GpsTest(unittest.TestCase):
     def test_collector_parses_one_or_many_items(self):
         import collect_tago_gps as cg
