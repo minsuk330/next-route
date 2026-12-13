@@ -320,6 +320,16 @@ class TagoFixesTest(unittest.TestCase):
         ag.configure("gbis")
 
 
+class MinHopTest(unittest.TestCase):
+    def test_same_point_stops_get_one_second_apart(self):
+        times = [(0, 0, True), (100, 110, False), (110, 120, False), (200, 200, False)]
+        self.assertEqual(ag.min_hop(times), [(0, 0, True), (100, 110, False), (111, 121, False), (200, 200, False)])
+
+    def test_speed_times_on_a_repeated_measure(self):
+        t = ag.min_hop(ag.synthesize_by_speed([(0, 0), (300, 300)], 3000.0, [0.0, 1000.0, 1000.0, 3000.0]))
+        self.assertTrue(all(b[0] > a[1] for a, b in zip(t, t[1:])))
+
+
 class DetectFlagTest(unittest.TestCase):
     def test_threshold_and_county_exclusion(self):
         rows = [{"rid": "BSB1", "farNew": 10}, {"rid": "BSB2", "farNew": 9}, {"rid": "TSB1", "farNew": 40}, {"rid": "CNB1", "farNew": 12}]

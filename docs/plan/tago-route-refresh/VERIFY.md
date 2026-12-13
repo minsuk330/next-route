@@ -92,3 +92,29 @@ verify-code: FAIL 5a1a58e71ed51462c3ceaaf9caef40d945d078f9
 경계 MISSING 보강 — shapeOnlyOffLine, configure ValueError, detect 군 단위 제외(flag 함수로 분리), feed_patterns, --fail-over 종료 코드 테스트 추가. 왕복 시각 유지는 기존 TagoEndToEnd 의 loop 경로가 synthesize_times 를 탐. 셸 기본값은 테스트 없음(기각: 셸, bash -n 과 빌드 로그로 확인)
 계획과 다른 것 — GPS 자료 사본 data/tago-gps-20261213/(pos.jsonl.gz, routes.json, gps-compare.json) 추가. 나머지는 노트에 기록된 의도된 변경
 확인 못 함(zip 과 HEAD 불일치) — 수정 커밋으로 빌드를 처음부터 다시 돌림(2l 포함)
+
+## verify-code 2차 (같은 검증자 재개, HEAD 25fd3938)
+1차 지적 1, 2, 3 닫힘. 경계 MISSING 닫힘(셸 기본값 기각 수용). GPS 사본 닫힘.
+새로 깨지는 입력 없음: 운영 입력에 HEAD 처음부터 실행 → rewritten 2,025, stopOffLineFrozen 0, moved 145, check over 0(기준선 제외 100). loopExtended 208 운행/19 노선, 옛 운행이 고리 절반만 덮던 64 운행의 새 정류장은 옛 정류장에서 전부 100m 밖(DJB30300127 47/47, DJB30300053 14/14, YSB8003007000 16/16) → 실제 연장으로 보임, GPS 정답 없음
+지적: minor 1 | 경로를 끝까지 따라감 | apply_gbis_routes.py 정류장 고정 반복문 | 되돌린 운행의 rr stopsAdded, stopsDropped, listStations 재계산 안 함(보고서만, 실데이터 0건)
+합격 기준: 3 PARTIAL(flagged 54 → 39, 12개는 전부 rewritten, 덮은 비율 0.17~0.67, 일부만 있는 비왕복), 5 PARTIAL(빌드 gate 결과 대기), 6, 7, 8 MISSING(빌드 중, 교체 뒤)
+확인 못 함: 빌드 산출물, loopExtended 노선 실제 경로(GPS 없음)
+
+verify-code: FAIL 25fd3938bd2d5240c0890e38c3cdfe06768d6774
+
+### 처리 (2차)
+minor 고침(d925451b) — 고정 반복 뒤 남은 다시 쓴 운행으로 stopsAdded, stopsDropped 재계산. 보고서 칸만 바뀌고 GTFS 출력 같음
+기준 3 PARTIAL 기각 — 남은 12개는 GTFS 에 노선 일부만 있는 비왕복 운행(사용자 결정: 늘리지 않음, 보고만)
+기준 5~8 — 빌드와 교체 뒤 아래에 증거 덧붙임
+
+## verify-code 3차 (같은 검증자 재개, HEAD bbce84dc)
+지적: minor 1 | 실행함 | apply_gbis_routes.py synthesize_by_speed | 두 정류장이 새 선 같은 지점에 투영되면 뒤 도착 = 앞 출발, 0초 구간 166개(입력 0). DJB30300053 84, DJB30300150 38, USB195000231 24, GHB82 12, GJB9142 4. 빌드 HopZeroTime 0→24 와 같은 현상, 운행은 유지 | 연속 정류장 최소 시간 강제
+합격 기준: 1 DONE, 2 DONE(이번 빌드 zip 바이트 동일 재확인), 3 PARTIAL(일부만 있는 노선 12개, 2차와 같음), 4 DONE, 5 DONE(SHAPE_OK=326103 degraded=0 missing=0, 2l over 0), 6 DONE(노선 25,546 같음, ShapeGeometryTooFar 476→476, 운행 단위 경고 증가는 목록 노선에서만), 7 PARTIAL(GTFS 수준 122 운행 17개 81정류장 확인, 로컬 OTP 조회는 보고 출력에 기댐), 8 DONE(보고 기준)
+확인 못 함: 머지 커밋 92edb04b(fetch 안 함), 운영 수치(보고 출력 그대로)
+
+verify-code: PASS bbce84dc6a133ad74de49ec49311abd2a50bd5d3
+
+### 처리 (3차)
+minor 고침(fix/tago-zero-hop) — tago 시각에 min_hop: 각 도착을 앞 출발 + 1초 이상으로, 뒤 정류장은 필요한 만큼만 밀림. 운영 입력에 다시 적용 → 0초 구간 166 → 0. 운영 그래프(…-tagofix)에는 아직 166곳 남음(OTP 운행 유지), 다음 재빌드 때 반영
+기준 3 PARTIAL 기각 — 사용자 결정(일부만 있는 노선은 늘리지 않음)
+기준 7 PARTIAL — 로컬 OTP(포트 18191) 조회 출력: 1:BR_TAGO_BSB5200122000 패턴 1개 81정류장, 장신대역→덕포마을 122 직행 34분. 운영 OTP 같은 결과

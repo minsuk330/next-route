@@ -253,6 +253,22 @@ def synthesize_by_speed(old_times: list[tuple[int, int]], old_len_m: float,
     return out
 
 
+def min_hop(times: list[tuple[int, int, bool]], gap_s: int = 1) -> list[tuple[int, int, bool]]:
+    """Each arrival at least gap_s after the previous departure.
+
+    Two different stops can project to the same point of a new line (opposite
+    sides of a road at a turn); the same measure gives the same time, which OTP
+    reports as HopZeroTime.  Later stops shift only as far as needed.
+    """
+    out = [times[0]]
+    for arr, dep, anchor in times[1:]:
+        lo = out[-1][1] + gap_s
+        if arr < lo:
+            dep, arr = dep + (lo - arr), lo
+        out.append((arr, dep, anchor))
+    return out
+
+
 def lcs_pairs(a: list[str], b: list[str]) -> list[tuple[int, int]]:
     """Index pairs of a longest common subsequence of a and b."""
     n, m = len(a), len(b)
@@ -774,6 +790,8 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
                 rep["timeBySpeed"] += times is not None
             else:
                 times = synthesize_times(old9, old_times, new9, meas)
+            if times is not None and SKIP_SHARED_STOPS:
+                times = min_hop(times)
             if times is None:
                 rep["timeRejected"] += 1
         if (times is None and WHOLE_ROUTE_WHEN_OFF_LINE and len(g.stations) >= 2
