@@ -229,7 +229,8 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   [[ -f "$TAGO_OSM" && $(stat -L -f %z "$TAGO_OSM") -gt 50000000 ]] || { echo "TAGO_OSM missing or too small: $TAGO_OSM" >&2; exit 2; }
   if [[ -s "$TAGO_REFRESH/waypoints.tsv" ]]; then
     # GPS waypoints (tago_route_watch.sh) re-match lines; the fix is checked on the same GPS with H3 cells
-    test -s "$TAGO_REFRESH/pos.jsonl" || { echo "--tago-refresh: waypoints.tsv needs pos.jsonl (the GPS it came from) in $TAGO_REFRESH" >&2; exit 2; }
+    TAGO_GPS="$TAGO_REFRESH/pos.jsonl"; [[ -s "$TAGO_GPS" ]] || TAGO_GPS="$TAGO_REFRESH/pos.jsonl.gz"
+    test -s "$TAGO_GPS" || { echo "--tago-refresh: waypoints.tsv needs pos.jsonl[.gz] (the GPS it came from) in $TAGO_REFRESH" >&2; exit 2; }
     missing_wp="$(awk -F'\t' 'NR==FNR { if ($0 !~ /^#/) r[$1]=1; next } $0 !~ /^#/ && !($1 in r) { print $1 }' "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/waypoints.tsv" | sort -u | tr '\n' ' ')"
     [[ -z "$missing_wp" ]] || { echo "--tago-refresh: waypoints.tsv routes not in routes.tsv: $missing_wp" >&2; exit 2; }
     "$TAGO_CELLS_PY" -c "import h3" 2>/dev/null || { echo "--tago-refresh: waypoints.tsv needs h3 for $TAGO_CELLS_PY (pip install h3==4.5.1, or TAGO_CELLS_PY=<venv python>)" >&2; exit 2; }
@@ -436,7 +437,7 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   WP_ARGS=()
   if [[ -s "$TAGO_REFRESH/waypoints.tsv" ]]; then
     cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
-    echo "   waypoints.tsv sha256 $(shasum -a 256 "$TAGO_SRC/waypoints.tsv" | awk '{print $1}'), pos.jsonl sha256 $(shasum -a 256 "$TAGO_REFRESH/pos.jsonl" | awk '{print $1}')"
+    echo "   waypoints.tsv sha256 $(shasum -a 256 "$TAGO_SRC/waypoints.tsv" | awk '{print $1}'), $(basename "$TAGO_GPS") sha256 $(shasum -a 256 "$TAGO_GPS" | awk '{print $1}')"
     WP_ARGS=(--waypoints "$TAGO_SRC/waypoints.tsv")
   fi
   # shape_only routes keep the feed's stops: their line is matched on those stops (--feed);
@@ -455,7 +456,7 @@ if [[ -n "$TAGO_REFRESH" ]]; then
     # every waypoint route must now follow its buses: no H3 deviation left on the new feed and
     # p90 at most 5 m worse, on the GPS the waypoints came from; else stop (drop the route's rows)
     "$TAGO_CELLS_PY" runner/compare_tago_gps.py --feed old="$step_in" --feed new="$BUILD/tago.gtfs.zip" \
-      --gps "$TAGO_REFRESH/pos.jsonl" --cells --require-fixed "$TAGO_SRC/waypoints.tsv" \
+      --gps "$TAGO_GPS" --cells --require-fixed "$TAGO_SRC/waypoints.tsv" \
       --report "$DEPLOY_DIR/tago-gps-cells.json"
   fi
   stage_done "$step_in" "$BUILD/tago.gtfs.zip"

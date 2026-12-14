@@ -562,6 +562,16 @@ class CompareWithoutCellsTest(unittest.TestCase):
         self.assertEqual(set(json.loads(p.stdout)), {"routes", "filter", "badP90Count"})
         self.assertEqual(set(json.loads((tmp / "r.json").read_text())), {"filter", "badP90", "routes"})
 
+    def test_gzipped_gps_reads_the_same(self):
+        import compare_tago_gps as cmp
+        import gzip
+        tmp = Path(tempfile.mkdtemp())
+        text = "\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B"], 400)) + "\n"
+        (tmp / "pos.jsonl").write_text(text)
+        with gzip.open(tmp / "pos.jsonl.gz", "wt", encoding="utf-8") as f:
+            f.write(text)
+        self.assertEqual(cmp.load_gps_rows(tmp / "pos.jsonl"), cmp.load_gps_rows(tmp / "pos.jsonl.gz"))
+
 
 class WaypointInsertTest(unittest.TestCase):
     LOOP = ["s0", "s1", "s2", "s3", "s2", "s1", "s0"]       # out and back, stops repeat
