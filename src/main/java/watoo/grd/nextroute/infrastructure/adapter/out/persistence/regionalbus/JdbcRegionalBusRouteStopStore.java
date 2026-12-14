@@ -98,6 +98,16 @@ public class JdbcRegionalBusRouteStopStore implements RegionalBusRouteStopStore 
     }
 
     @Override
+    public Set<String> tagoIdsWithPrefix(String prefix) {
+        String like = prefix + "%";
+        return new HashSet<>(jdbcTemplate.queryForList("""
+                SELECT route_id FROM regional_bus_route_stop WHERE provider = 'TAGO' AND route_id LIKE ?
+                UNION
+                SELECT stop_id FROM regional_bus_route_stop WHERE provider = 'TAGO' AND stop_id LIKE ?
+                """, String.class, like, like));
+    }
+
+    @Override
     public Map<String, String> stopNumbers(java.util.Collection<String> stopIds) {
         if (stopIds == null || stopIds.isEmpty()) {
             return Map.of();

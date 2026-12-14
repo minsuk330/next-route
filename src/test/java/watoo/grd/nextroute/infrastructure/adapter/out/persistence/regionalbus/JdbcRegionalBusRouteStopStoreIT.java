@@ -160,6 +160,18 @@ class JdbcRegionalBusRouteStopStoreIT {
     }
 
     @Test
+    @DisplayName("접두사로 TAGO 정류장, 노선 id 를 모은다(인천 재번호 판단용). 경기 행과 다른 접두사는 빠진다")
+    void tagoIdsWithPrefix() {
+        store.replaceRoute(RegionalBusProvider.TAGO, "ICB361000022", "22", "23",
+                List.of(stop("ICB364000395", 1), stop("ICB161000777", 2)), AT);
+        store.replaceRoute(RegionalBusProvider.TAGO, "BSB5201002F00", "1002", "21", List.of(stop("ICBX", 1)), AT);
+        store.replaceRoute(RegionalBusProvider.GG, "ICB999", "1", null, List.of(stop("ICB888", 1)), AT);
+
+        assertThat(store.tagoIdsWithPrefix("ICB"))
+                .containsExactlyInAnyOrder("ICB361000022", "ICB364000395", "ICB161000777", "ICBX");
+    }
+
+    @Test
     @DisplayName("목록에 없는 노선만 지운다")
     void deleteRoutesNotIn() {
         store.replaceRoute(RegionalBusProvider.TAGO, "DJB1", "1", "25", List.of(stop("A", 1), stop("B", 2)), AT);

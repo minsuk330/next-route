@@ -243,6 +243,26 @@ class OtpSeoulIdentityResolverTest {
     }
 
     @Test
+    @DisplayName("인천 재번호: 그래프의 ICB1 정류장, 노선 id 를 지금 TAGO 의 ICB3 id 로 낸다")
+    void incheonRenumberedIds() {
+        InMemoryRegionalBusRouteStopStore store = new InMemoryRegionalBusRouteStopStore();
+        store.replaceRoute(watoo.grd.nextroute.application.regionalbus.dto.RegionalBusProvider.TAGO,
+                "ICB361000022", "22", "23",
+                java.util.List.of(new watoo.grd.nextroute.application.regionalbus.dto.RegionalRouteStop(
+                        "ICB364000395", "s", 1, null, null, null, null, null)),
+                java.time.Instant.EPOCH);
+        TagoCityCodeLookup lookup = new TagoCityCodeLookup(store);
+        lookup.refresh();
+        OtpSeoulIdentityResolver withTable = new OtpSeoulIdentityResolver(busStopRepo, busRouteRepo, subwayRepo, lookup);
+
+        assertThat(withTable.resolveTagoBus("1:BS_TAGO_ICB164000395", "1:BR_TAGO_ICB161000022_U", "22"))
+                .contains(new TagoBusIdentity("23", "ICB364000395", "ICB361000022", "22"));
+        assertThat(withTable.busStopArrivalId("1:BS_TAGO_ICB164000395")).contains("ICB364000395");
+        assertThat(withTable.busRouteArrivalId("1:BR_TAGO_ICB161000022_D")).contains("ICB361000022");
+        assertThat(withTable.busStopArrivalId("1:BS_TAGO_ICB164000999")).contains("ICB164000999"); // 새 id 없음 → 그대로
+    }
+
+    @Test
     @DisplayName("노선 도착 id(#333): TAGO 는 도시코드를 알 때만 — 모르면 도착 API 가 늘 빈 결과라 id 를 주지 않는다")
     void busRouteArrivalIdNeedsTagoCityCode() {
         assertThat(resolver.busRouteArrivalId("1:BR_TAGO_BSB5202029000")).contains("BSB5202029000");

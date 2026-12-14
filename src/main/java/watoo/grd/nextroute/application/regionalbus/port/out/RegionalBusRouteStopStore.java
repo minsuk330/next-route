@@ -33,6 +33,9 @@ public interface RegionalBusRouteStopStore {
     /** 표에 있는 TAGO 노선 id 접두사(3글자). */
     Set<String> tagoRoutePrefixes();
 
+    /** 표에 있는 TAGO 정류장 id 와 노선 id 중 그 접두사(3글자)로 시작하는 것. 인천 재번호 판단용. */
+    Set<String> tagoIdsWithPrefix(String prefix);
+
     boolean isEmpty();
 
     /**
