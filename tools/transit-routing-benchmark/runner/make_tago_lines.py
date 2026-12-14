@@ -3,7 +3,8 @@
 
 TAGO publishes station lists but no route polyline.  ``prepare`` writes a
 one-trip-per-route GTFS (stations in TAGO order, waypoints dropped) for pfaedle;
-``collect`` turns pfaedle's shapes into ``lines/<route_id>.line.json``
+With ``--waypoints`` GPS points from compare_tago_gps.py go in after the stop the
+buses last passed (pfaedle input only).  ``collect`` turns pfaedle's shapes into ``lines/<route_id>.line.json``
 (``{"points": [[lat, lon], ...]}``) read by apply_gbis_routes.py --provider tago.
 On 2026-12-13 the same input reproduced the production pfaedle lines for 78 of
 82 measured routes.  Stdlib only.
@@ -78,6 +79,66 @@ def read_shape_only(path: Path) -> set[str]:
     return out
 
 
+WAYPOINT_DETOUR_RATIO = 1.6   # stop → waypoints → next stop may be at most this × the direct
+WAYPOINT_DETOUR_SLACK_M = 300.0  # distance plus this; else the waypoints belong elsewhere
+                                 # (other direction of a loop, wrong occurrence) and are dropped
+
+
+def _hav(a: tuple[float, float], b: tuple[float, float]) -> float:
+    import math
+    t = math.pi / 180
+    dl, dn = (b[0] - a[0]) * t, (b[1] - a[1]) * t
+    x = math.sin(dl / 2) ** 2 + math.cos(a[0] * t) * math.cos(b[0] * t) * math.sin(dn / 2) ** 2
+    return 2 * 6371000 * math.asin(math.sqrt(x))
+
+
+def read_waypoints(path: Path) -> dict[tuple[str, str, int], list[tuple[int, float, float]]]:
+    """(route, after_stop, after_ord) → [(k, lat, lon)] from compare_tago_gps.py --waypoints-out."""
+    out: dict[tuple[str, str, int], list[tuple[int, float, float]]] = defaultdict(list)
+    for l in path.read_text(encoding="utf-8").splitlines():
+        if not l.strip() or l.startswith("#"):
+            continue
+        c = l.split("\t")
+        out[(c[0], c[1], int(c[2]))].append((int(c[3]), float(c[4]), float(c[5])))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def insert_waypoints(stations: dict, waypoints: dict) -> dict:
+    """Put GPS waypoints into the pfaedle input after the stop the buses last passed, so the
+    match follows the road they drive where stops are too far apart to pin it (Busan 122,
+    2026-12-14: 2 km between stops, pfaedle took the shorter parallel road).  They exist only
+    in the pfaedle input; collect keeps the line, the feed keeps its stops."""
+    norm = lambda s: s[len("BS_TAGO_"):] if s.startswith("BS_TAGO_") else s  # noqa: E731
+    rep = {"waypointRoutes": 0, "waypointsInserted": 0, "waypointMissing": 0, "waypointDetour": 0}
+    by_route: dict[str, list] = defaultdict(list)
+    for (rid, after, ordv), pts in waypoints.items():
+        by_route[rid].append((after, ordv, pts))
+    for rid, groups in sorted(by_route.items()):
+        st = stations.get(rid)
+        if not st:
+            rep["waypointMissing"] += sum(len(g[2]) for g in groups)
+            continue
+        inserts = []
+        for after, ordv, pts in groups:
+            idx = [i for i, s in enumerate(st) if norm(s[0]) == after and i + 1 < len(st)]
+            if not idx:
+                rep["waypointMissing"] += len(pts)
+                continue
+            i = min(idx, key=lambda j: (abs(j - (ordv - 1)), j))
+            a, b = (st[i][1], st[i][2]), (st[i + 1][1], st[i + 1][2])
+            path = [a] + [(la, lo) for _, la, lo in pts] + [b]
+            length = sum(_hav(p, q) for p, q in zip(path, path[1:]))
+            if length > _hav(a, b) * WAYPOINT_DETOUR_RATIO + WAYPOINT_DETOUR_SLACK_M:
+                rep["waypointDetour"] += len(pts)
+                continue
+            inserts.append((i, [(f"WP_{rid}_{ordv}_{k}", la, lo, "(경유점)") for k, la, lo in pts]))
+        for i, wps in sorted(inserts, key=lambda x: -x[0]):
+            st[i + 1:i + 1] = wps
+            rep["waypointsInserted"] += len(wps)
+        rep["waypointRoutes"] += bool(inserts)
+    return rep
+
+
 def prepare(routes: list[str], stations: dict, out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=True)
 
@@ -129,6 +190,7 @@ def main() -> int:
     a1.add_argument("--source", type=Path, required=True, help="refresh dir with routes.tsv and stations.tsv")
     a1.add_argument("--out", type=Path, required=True)
     a1.add_argument("--feed", type=Path, help="GTFS zip: shape_only routes take its stops instead of TAGO's")
+    a1.add_argument("--waypoints", type=Path, help="compare_tago_gps.py --waypoints-out TSV: GPS points the match must pass")
     a2 = sub.add_parser("collect")
     a2.add_argument("--pfaedle-out", type=Path, required=True)
     a2.add_argument("--lines", type=Path, required=True)
@@ -141,7 +203,13 @@ def main() -> int:
             if a.feed is None:
                 p.error("routes.tsv lists shape_only routes: --feed is required")
             stations.update(feed_patterns(a.feed, shape_only))
+        wrep = None
+        if a.waypoints:
+            wps = {k: v for k, v in read_waypoints(a.waypoints).items() if k[0] in set(routes)}
+            wrep = insert_waypoints(stations, wps)
         s = prepare(routes, stations, a.out)
+        if wrep is not None:
+            s.update(wrep)
     else:
         s = collect(a.pfaedle_out, a.lines)
     print(json.dumps(s, ensure_ascii=False))

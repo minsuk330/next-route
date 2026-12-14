@@ -77,6 +77,7 @@ TAGO_REFRESH=""     # --tago-refresh DIR: step 2l, TAGO regional routes whose st
                     # Lines come from pfaedle on the TAGO station order (make_tago_lines.py), then
                     # apply_gbis_routes.py --provider tago rewrites the listed routes only.
 TAGO_OSM="${TAGO_OSM:-data/input/south-korea-260929-nojeju-osmfix.osm.pbf}"   # step 2l pfaedle input (validated 2026-12-13)
+TAGO_CELLS_PY="${TAGO_CELLS_PY:-python3}"   # step 2l waypoint check: a python with h3 (only when DIR has waypoints.tsv)
 STATION_PATHWAYS=0  # --station-pathways: step 2k (last feed edit), exit ↔ platform and transfer pathways
                     # (add_station_pathways.py). Needs the OTP build that re-links entrances after island
                     # pruning (otp-patches/): pass OTP_JAR and OTP_JAR_SHA256 for it.
@@ -226,6 +227,13 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   test -s "$TAGO_REFRESH/routes.tsv" && test -s "$TAGO_REFRESH/stations.tsv" \
     || { echo "--tago-refresh needs routes.tsv and stations.tsv in $TAGO_REFRESH" >&2; exit 2; }
   [[ -f "$TAGO_OSM" && $(stat -L -f %z "$TAGO_OSM") -gt 50000000 ]] || { echo "TAGO_OSM missing or too small: $TAGO_OSM" >&2; exit 2; }
+  if [[ -s "$TAGO_REFRESH/waypoints.tsv" ]]; then
+    # GPS waypoints (tago_route_watch.sh) re-match lines; the fix is checked on the same GPS with H3 cells
+    test -s "$TAGO_REFRESH/pos.jsonl" || { echo "--tago-refresh: waypoints.tsv needs pos.jsonl (the GPS it came from) in $TAGO_REFRESH" >&2; exit 2; }
+    missing_wp="$(awk -F'\t' 'NR==FNR { if ($0 !~ /^#/) r[$1]=1; next } $0 !~ /^#/ && !($1 in r) { print $1 }' "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/waypoints.tsv" | sort -u | tr '\n' ' ')"
+    [[ -z "$missing_wp" ]] || { echo "--tago-refresh: waypoints.tsv routes not in routes.tsv: $missing_wp" >&2; exit 2; }
+    "$TAGO_CELLS_PY" -c "import h3" 2>/dev/null || { echo "--tago-refresh: waypoints.tsv needs h3 for $TAGO_CELLS_PY (pip install h3==4.5.1, or TAGO_CELLS_PY=<venv python>)" >&2; exit 2; }
+  fi
   SHAPED_ZIP="${SHAPED_ZIP%.gtfs.zip}-tagofix.gtfs.zip"
 fi
 if [[ -n "$FROM_ZIP" ]]; then
@@ -425,8 +433,15 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   TAGO_LINES="$BUILD/tago-lines"; TAGO_SRC="$BUILD/tago-source"
   rm -rf "$TAGO_LINES" "$TAGO_SRC"; mkdir -p "$TAGO_LINES/gtfs-out" "$TAGO_SRC"
   cp "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/stations.tsv" "$TAGO_SRC/"
-  # shape_only routes keep the feed's stops: their line is matched on those stops (--feed)
-  python3 runner/make_tago_lines.py prepare --source "$TAGO_SRC" --feed "$step_in" --out "$TAGO_LINES/gtfs-in"
+  WP_ARGS=()
+  if [[ -s "$TAGO_REFRESH/waypoints.tsv" ]]; then
+    cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
+    echo "   waypoints.tsv sha256 $(shasum -a 256 "$TAGO_SRC/waypoints.tsv" | awk '{print $1}'), pos.jsonl sha256 $(shasum -a 256 "$TAGO_REFRESH/pos.jsonl" | awk '{print $1}')"
+    WP_ARGS=(--waypoints "$TAGO_SRC/waypoints.tsv")
+  fi
+  # shape_only routes keep the feed's stops: their line is matched on those stops (--feed);
+  # waypoints (GPS fixes where stops are too far apart to pin the road) go in the pfaedle input only
+  python3 runner/make_tago_lines.py prepare --source "$TAGO_SRC" --feed "$step_in" --out "$TAGO_LINES/gtfs-in" ${WP_ARGS[@]+"${WP_ARGS[@]}"}
   docker run --rm --platform linux/amd64 -v "$HERE/$TAGO_LINES:/data" -v "$HERE/$TAGO_OSM:/data/roads.osm.pbf:ro" -w /data \
     "$PFAEDLE_IMAGE" -m bus -x /data/roads.osm.pbf -i /data/gtfs-in -o /data/gtfs-out
   python3 runner/make_tago_lines.py collect --pfaedle-out "$TAGO_LINES/gtfs-out" --lines "$TAGO_SRC/lines"
@@ -436,6 +451,13 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   # freezes the stops they use; fail if any trip of a listed route is newly over the limit anyway.
   python3 runner/check_stop_shape_distance.py "$BUILD/tago.gtfs.zip" --routes "$TAGO_SRC/routes.tsv" --baseline "$step_in" \
     --fail-over --report "$DEPLOY_DIR/tago-stop-shape-check.json"
+  if [[ ${#WP_ARGS[@]} -gt 0 ]]; then
+    # every waypoint route must now follow its buses: no H3 deviation left on the new feed and
+    # p90 at most 5 m worse, on the GPS the waypoints came from; else stop (drop the route's rows)
+    "$TAGO_CELLS_PY" runner/compare_tago_gps.py --feed old="$step_in" --feed new="$BUILD/tago.gtfs.zip" \
+      --gps "$TAGO_REFRESH/pos.jsonl" --cells --require-fixed "$TAGO_SRC/waypoints.tsv" \
+      --report "$DEPLOY_DIR/tago-gps-cells.json"
+  fi
   stage_done "$step_in" "$BUILD/tago.gtfs.zip"
 fi
 
