@@ -78,6 +78,10 @@ TAGO_REFRESH=""     # --tago-refresh DIR: step 2l, TAGO regional routes whose st
                     # apply_gbis_routes.py --provider tago rewrites the listed routes only.
 TAGO_OSM="${TAGO_OSM:-data/input/south-korea-260929-nojeju-osmfix.osm.pbf}"   # step 2l pfaedle input (validated 2026-12-13)
 TAGO_CELLS_PY="${TAGO_CELLS_PY:-python3}"   # step 2l waypoint check: a python with h3 (only when DIR has waypoints.tsv)
+TAGO_NEW_ROUTES=""  # --tago-new-routes DIR: step 2m (after 2l), add TAGO routes as new routes with trips built from
+                    # first/last bus and headway (add_tago_routes.py). DIR holds routes.tsv (route_id, city, add|replace),
+                    # stations.tsv, info.tsv (collect_tago_route_info.py), optional replace-prefix.txt (cities whose old
+                    # routes all go, KJB #685). Its replace routes and prefix cities are dropped from step 2l's list.
 STATION_PATHWAYS=0  # --station-pathways: step 2k (last feed edit), exit ↔ platform and transfer pathways
                     # (add_station_pathways.py). Needs the OTP build that re-links entrances after island
                     # pruning (otp-patches/): pass OTP_JAR and OTP_JAR_SHA256 for it.
@@ -95,6 +99,7 @@ while [[ $# -gt 0 ]]; do
     --seoul-bus) SEOUL_BUS_DIR="$2"; shift 2 ;;
     --station-pathways) STATION_PATHWAYS=1; shift ;;
     --tago-refresh) TAGO_REFRESH="$2"; shift 2 ;;
+    --tago-new-routes) TAGO_NEW_ROUTES="$2"; shift 2 ;;
     --seoul-new-routes) SEOUL_NEW_ROUTES="$2"; shift 2 ;;
     --input) INPUT_OVERRIDE="$2"; shift 2 ;;
     --pfaedle-config) PFAEDLE_CONFIG="$2"; shift 2 ;;
@@ -156,8 +161,8 @@ if [[ -n "$FROM_ZIP" ]]; then
   [[ -z "$GBIS_DIR$BUS_RUNTIME_COEF$BUS_SECTION_TIMES$STATION_ENTRANCES$INPUT_OVERRIDE$PFAEDLE_CONFIG" ]] \
     || { echo "--from-zip skips steps 1-2c; drop --gbis/--bus-runtime-*/--station-entrances/--input/--pfaedle-config" >&2; exit 2; }
   [[ "$SKIP_MATCH$FROM_SHAPED_ZIP" == "00" ]] || { echo "--from-zip excludes --skip-match/--from-shaped-zip" >&2; exit 2; }
-  [[ -n "$SUBWAY_CORRECTIONS$CALENDAR_END$DAY_TYPES$SEOUL_BUS_DIR$TAGO_REFRESH" || ${#ADD_TRIPS[@]} -gt 0 || "$STATION_PATHWAYS" == "1" ]] \
-    || { echo "--from-zip needs --add-trips, --subway-corrections, --calendar-end, --day-types --seoul-bus, --tago-refresh and/or --station-pathways (else it would rebuild the same feed)" >&2; exit 2; }
+  [[ -n "$SUBWAY_CORRECTIONS$CALENDAR_END$DAY_TYPES$SEOUL_BUS_DIR$TAGO_REFRESH$TAGO_NEW_ROUTES" || ${#ADD_TRIPS[@]} -gt 0 || "$STATION_PATHWAYS" == "1" ]] \
+    || { echo "--from-zip needs --add-trips, --subway-corrections, --calendar-end, --day-types --seoul-bus, --tago-refresh, --tago-new-routes and/or --station-pathways (else it would rebuild the same feed)" >&2; exit 2; }
   [[ "$FROM_ZIP" != /* && "$FROM_ZIP" == *.gtfs.zip ]] \
     || { echo "--from-zip must be a *.gtfs.zip path relative to tools/transit-routing-benchmark" >&2; exit 2; }
   test -s "$FROM_ZIP" || { echo "--from-zip not found: $FROM_ZIP" >&2; exit 2; }
@@ -236,6 +241,18 @@ if [[ -n "$TAGO_REFRESH" ]]; then
     "$TAGO_CELLS_PY" -c "import h3" 2>/dev/null || { echo "--tago-refresh: waypoints.tsv needs h3 for $TAGO_CELLS_PY (pip install h3==4.5.1, or TAGO_CELLS_PY=<venv python>)" >&2; exit 2; }
   fi
   SHAPED_ZIP="${SHAPED_ZIP%.gtfs.zip}-tagofix.gtfs.zip"
+fi
+if [[ -n "$TAGO_NEW_ROUTES" ]]; then
+  [[ "$PROFILE" == "national" ]] || { echo "--tago-new-routes is national-only" >&2; exit 2; }
+  for f in routes.tsv stations.tsv info.tsv; do
+    test -s "$TAGO_NEW_ROUTES/$f" || { echo "--tago-new-routes needs $f in $TAGO_NEW_ROUTES" >&2; exit 2; }
+  done
+  [[ -f "$TAGO_OSM" && $(stat -L -f %z "$TAGO_OSM") -gt 50000000 ]] || { echo "TAGO_OSM missing or too small: $TAGO_OSM" >&2; exit 2; }
+  SHAPED_ZIP="${SHAPED_ZIP%.gtfs.zip}-tagonew.gtfs.zip"
+fi
+if [[ "$REPORT_ONLY" == "0" && -n "$TAGO_REFRESH$TAGO_NEW_ROUTES" && -e "$SHAPED_ZIP" ]]; then
+  # --from-zip <deployed …-pathways.gtfs.zip> --tago-refresh would land on the deployed …-tagofix.gtfs.zip
+  echo "refusing to overwrite $SHAPED_ZIP (deployed or earlier build): copy the input under a new name or move it away" >&2; exit 2
 fi
 if [[ -n "$FROM_ZIP" ]]; then
   [[ "$SHAPED_ZIP" != "$FROM_ZIP" && "$SHAPED_ZIP" != "$SOURCE_SHAPED_ZIP" ]] \
@@ -434,9 +451,22 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   TAGO_LINES="$BUILD/tago-lines"; TAGO_SRC="$BUILD/tago-source"
   rm -rf "$TAGO_LINES" "$TAGO_SRC"; mkdir -p "$TAGO_LINES/gtfs-out" "$TAGO_SRC"
   cp "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/stations.tsv" "$TAGO_SRC/"
+  [[ -s "$TAGO_REFRESH/waypoints.tsv" ]] && cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
+  if [[ -n "$TAGO_NEW_ROUTES" ]]; then
+    # step 2m re-adds its replace routes and every route of its prefix cities: keep them out of 2l
+    NEW_PREFIX="$TAGO_NEW_ROUTES/replace-prefix.txt"; [[ -f "$NEW_PREFIX" ]] || NEW_PREFIX=/dev/null
+    for f in routes.tsv waypoints.tsv; do
+      [[ -f "$TAGO_SRC/$f" ]] || continue
+      awk -F'\t' 'FILENAME == ARGV[1] { if ($0 !~ /^#/ && $3 == "replace") x[$1] = 1; next }
+                   FILENAME == ARGV[2] { if ($0 !~ /^#/ && $1 != "") p[$1] = 1; next }
+                   { if ($0 ~ /^#/) { print; next } c = $1; sub(/[0-9].*/, "", c); if (!($1 in x) && !(c in p)) print }' \
+        "$TAGO_NEW_ROUTES/routes.tsv" "$NEW_PREFIX" "$TAGO_SRC/$f" > "$TAGO_SRC/$f.keep"
+      echo "   2l $f: $(grep -vc '^#' "$TAGO_SRC/$f" || true) → $(grep -vc '^#' "$TAGO_SRC/$f.keep" || true) rows (2m takes the rest)"
+      mv "$TAGO_SRC/$f.keep" "$TAGO_SRC/$f"
+    done
+  fi
   WP_ARGS=()
-  if [[ -s "$TAGO_REFRESH/waypoints.tsv" ]]; then
-    cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
+  if [[ -s "$TAGO_SRC/waypoints.tsv" ]]; then
     echo "   waypoints.tsv sha256 $(shasum -a 256 "$TAGO_SRC/waypoints.tsv" | awk '{print $1}'), $(basename "$TAGO_GPS") sha256 $(shasum -a 256 "$TAGO_GPS" | awk '{print $1}')"
     WP_ARGS=(--waypoints "$TAGO_SRC/waypoints.tsv")
   fi
@@ -460,6 +490,25 @@ if [[ -n "$TAGO_REFRESH" ]]; then
       --report "$DEPLOY_DIR/tago-gps-cells.json"
   fi
   stage_done "$step_in" "$BUILD/tago.gtfs.zip"
+fi
+if [[ -n "$TAGO_NEW_ROUTES" ]]; then
+  echo "== step 2m: new TAGO routes ($TAGO_NEW_ROUTES: routes.tsv sha256 $(shasum -a 256 "$TAGO_NEW_ROUTES/routes.tsv" | awk '{print $1}'), info.tsv sha256 $(shasum -a 256 "$TAGO_NEW_ROUTES/info.tsv" | awk '{print $1}')) =="
+  step_in="$(stage_in "$BUILD/pre-tagonew.gtfs.zip")"
+  NEW_LINES="$BUILD/tagonew-lines"; NEW_SRC="$BUILD/tagonew-source"
+  rm -rf "$NEW_LINES" "$NEW_SRC"; mkdir -p "$NEW_LINES/gtfs-out" "$NEW_SRC"
+  cp "$TAGO_NEW_ROUTES/routes.tsv" "$TAGO_NEW_ROUTES/stations.tsv" "$TAGO_NEW_ROUTES/info.tsv" "$NEW_SRC/"
+  [[ -f "$TAGO_NEW_ROUTES/replace-prefix.txt" ]] && cp "$TAGO_NEW_ROUTES/replace-prefix.txt" "$NEW_SRC/"
+  # stops the feed has keep their coordinates in 2m, so pfaedle matches through those (--feed-coords)
+  python3 runner/make_tago_lines.py prepare --source "$NEW_SRC" --feed-coords "$step_in" --out "$NEW_LINES/gtfs-in"
+  docker run --rm --platform linux/amd64 -v "$HERE/$NEW_LINES:/data" -v "$HERE/$TAGO_OSM:/data/roads.osm.pbf:ro" -w /data \
+    "$PFAEDLE_IMAGE" -m bus -x /data/roads.osm.pbf -i /data/gtfs-in -o /data/gtfs-out
+  python3 runner/make_tago_lines.py collect --pfaedle-out "$NEW_LINES/gtfs-out" --lines "$NEW_SRC/lines"
+  python3 runner/add_tago_routes.py "$step_in" "$BUILD/tagonew.gtfs.zip" --source "$NEW_SRC" --lines "$NEW_SRC/lines" \
+    --report "$DEPLOY_DIR/tago-new-routes-report.json"
+  # no --baseline: a new trip can reuse an old trip id (KJB…_Ord001) and the baseline would hide it
+  python3 runner/check_stop_shape_distance.py "$BUILD/tagonew.gtfs.zip" --routes "$NEW_SRC/routes.tsv" \
+    --fail-over --report "$DEPLOY_DIR/tago-new-stop-shape-check.json"
+  stage_done "$step_in" "$BUILD/tagonew.gtfs.zip"
 fi
 
 if [[ "$STATION_PATHWAYS" == "1" ]]; then

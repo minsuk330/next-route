@@ -92,6 +92,33 @@ def _hav(a: tuple[float, float], b: tuple[float, float]) -> float:
     return 2 * 6371000 * math.asin(math.sqrt(x))
 
 
+def feed_stop_coords(zip_path: Path) -> dict[str, tuple[float, float]]:
+    """TAGO stop id (without BS_TAGO_) → the feed's coordinates."""
+    import io
+    import zipfile
+    z = zipfile.ZipFile(zip_path)
+    out = {}
+    with z.open("stops.txt") as f:
+        for r in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig", newline="")):
+            sid = r["stop_id"]
+            if sid.startswith("BS_TAGO_"):
+                out[sid[len("BS_TAGO_"):]] = (float(r["stop_lat"]), float(r["stop_lon"]))
+    return out
+
+
+def use_feed_coords(stations: dict, coords: dict[str, tuple[float, float]]) -> int:
+    """Stops the feed already has keep its coordinates (add_tago_routes.py does not move them), so
+    the match must run through those, not TAGO's (150 m+ apart for some ids, 2026-12-14)."""
+    n = 0
+    for rid, st in stations.items():
+        for i, (sid, la, lo, name) in enumerate(st):
+            key = sid[len("BS_TAGO_"):] if sid.startswith("BS_TAGO_") else sid
+            if key in coords and coords[key] != (la, lo):
+                n += _hav(coords[key], (la, lo)) > 5
+                st[i] = (sid, coords[key][0], coords[key][1], name)
+    return n
+
+
 def read_waypoints(path: Path) -> dict[tuple[str, str, int], list[tuple[int, float, float]]]:
     """(route, after_stop, after_ord) → [(k, lat, lon)] from compare_tago_gps.py --waypoints-out."""
     out: dict[tuple[str, str, int], list[tuple[int, float, float]]] = defaultdict(list)
@@ -191,6 +218,7 @@ def main() -> int:
     a1.add_argument("--out", type=Path, required=True)
     a1.add_argument("--feed", type=Path, help="GTFS zip: shape_only routes take its stops instead of TAGO's")
     a1.add_argument("--waypoints", type=Path, help="compare_tago_gps.py --waypoints-out TSV: GPS points the match must pass")
+    a1.add_argument("--feed-coords", type=Path, help="GTFS zip: stops it already has use its coordinates (add_tago_routes.py)")
     a2 = sub.add_parser("collect")
     a2.add_argument("--pfaedle-out", type=Path, required=True)
     a2.add_argument("--lines", type=Path, required=True)
@@ -203,6 +231,7 @@ def main() -> int:
             if a.feed is None:
                 p.error("routes.tsv lists shape_only routes: --feed is required")
             stations.update(feed_patterns(a.feed, shape_only))
+        moved = use_feed_coords(stations, feed_stop_coords(a.feed_coords)) if a.feed_coords else None
         wrep = None
         if a.waypoints:
             wps = {k: v for k, v in read_waypoints(a.waypoints).items() if k[0] in set(routes)}
@@ -210,6 +239,8 @@ def main() -> int:
         s = prepare(routes, stations, a.out)
         if wrep is not None:
             s.update(wrep)
+        if moved is not None:
+            s["feedCoordStops"] = moved
     else:
         s = collect(a.pfaedle_out, a.lines)
     print(json.dumps(s, ensure_ascii=False))

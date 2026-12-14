@@ -29,6 +29,9 @@
 4. 확인(빌드 뒤, H3 셀): 새 노선 일부의 GPS 를 2시간 수집(collect_tago_gps.py, 순차)해 compare_tago_gps.py --cells 로 이탈과 p90 을 본다. 이탈은 waypoints 로 다음 빌드에서 고친다(교체를 막지는 않음, 아래 정해 주실 것).
 
 ## 결정됨 (2026-12-14 사용자, 권장안)
+- (작업 1 뒤 추가) 광주 범위 = 시내 노선. TAGO KJB 367 중 화순 172, 담양 60, 나주 8 은 군 노선(옛 그래프에도 없음). 배차 정보가 없으면 countyNoInfo 로 보고만. noInfo 30% 멈춤 조건은 군 노선을 뺀 광주 노선에만 적용(시내 127 중 125 쓸 만함)
+- (작업 1 뒤 추가) 배차 간격 없이 첫차, 막차만 있는 노선 = 첫차, 막차 두 운행(같으면 한 운행). 나주 6, ③ 4(전주 559, 경산 7, 서산 581, 충주 210)
+- (작업 1 뒤 추가) replace 노선이 noInfo 등으로 추가되지 못하면 옛 운행을 지우지 않는다(안동 212)
 - 요일: 위 2의 요일 규칙(주말 값 있음 = M_WD, M_SA, M_HO / 없음 = B1 / 이름에 "출근", "퇴근", "평일" = M_WD 만).
 - H3 확인(작업 4, 합격 12)은 보고만, 교체 조건 아님. 이탈은 다음 빌드에서 경유점으로 고친다.
 
@@ -54,11 +57,11 @@
 - 시각 합성(첫차, 막차, 자정 넘김, 배차 0 거름, 400 초과 거름), 합성 운행 총 시간 = 옛 운행 속도 기준(정차 몫 빼고 계산, 오차 5% 안), 속도 12~30km/h 자르기와 보고, replace 노선은 자기 옛 운행 속도 우선, waypoint 행 제외, 도시 속도 계산(삭제 전 옛 운행 포함), replace-prefix 로 옛 노선과 그 운행 삭제(다른 도시 노선은 그대로), 기존 정류장 좌표 유지, 새 정류장 추가, 2l 과 겹침 처리(③, KJB), 요일 service 배정(주말 값 있음 = M_WD/M_SA/M_HO, 없음 = B1, "출근" = M_WD 만), stopFarFromLine 제외, trip_id 중복 시 실패, --feed-coords 로 pfaedle 입력 좌표가 피드 좌표.
 
 ## 작업 순서
-- [ ] 1. collect_tago_route_info.py + 테스트(파싱). VPS 에서 380노선 수집(순차, 약 2~3분), info.tsv 커밋. 수집 전 진행 중 TAGO 작업(cron 화 10:00) 없는지 확인. 주말 배차 칸이 실제로 오는 비율, 빈 노선 비율을 노트에 적는다
-- [ ] 2. config/otp-national/tago-new-routes 목록, stations.tsv
-- [ ] 3. add_tago_routes.py + 테스트
-- [ ] 4. build_otp_graph.sh 2m + 2l 겹침 처리
-- [ ] 5. 로컬 리허설 두 번: (a) --tago-refresh 만(2l 만 적용한 비교 기준 피드) (b) --tago-refresh + --tago-new-routes. 입력은 운영 직전 피드(…-seoulbus-pathways.gtfs.zip)를 `…-pathways-rehearsal.gtfs.zip` 으로 복사해 --from-zip 에 넘긴다(그대로 넘기면 (a) 출력이 운영 피드 `…-pathways-tagofix.gtfs.zip` 과 이름이 같아 새 거부 장치에 막힘). 보고서와 합격 3~7 확인
+- [x] 1. collect_tago_route_info.py + 테스트(파싱). VPS 에서 380노선 수집(순차, 약 2~3분), info.tsv 커밋. 수집 전 진행 중 TAGO 작업(cron 화 10:00) 없는지 확인. 주말 배차 칸이 실제로 오는 비율, 빈 노선 비율을 노트에 적는다
+- [x] 2. config/otp-national/tago-new-routes 목록, stations.tsv
+- [x] 3. add_tago_routes.py + 테스트
+- [x] 4. build_otp_graph.sh 2m + 2l 겹침 처리
+- [x] 5. 로컬 리허설 두 번: (a) --tago-refresh 만(2l 만 적용한 비교 기준 피드) (b) --tago-refresh + --tago-new-routes. 입력은 운영 직전 피드(…-seoulbus-pathways.gtfs.zip)를 `…-pathways-rehearsal.gtfs.zip` 으로 복사해 --from-zip 에 넘긴다(그대로 넘기면 (a) 출력이 운영 피드 `…-pathways-tagofix.gtfs.zip` 과 이름이 같아 새 거부 장치에 막힘). 보고서와 합격 3~7 확인
 - [ ] 6. 로컬 OTP 로 광주 길찾기 몇 개(합격 8)
 - [ ] 7. PR, 머지
 - [ ] 8. 새벽 재빌드와 교체(사용자 실행, 진행 여정 0), cron FEED 경로 교체
@@ -80,7 +83,7 @@
 3. 리허설 빌드 보고서: 광주 옛 노선 118 지움, 광주 추가 수 + 이유별 빠진 수(noInfo, badHeadway, noLine, tooFewStations, stopFarFromLine) = 367, ③ 도 같은 식으로 = 13. stopFarFromLine + noLine 은 10% 이하. 도시별 속도, 출처 운행 수, 12~30km/h 로 자른 노선 목록이 보고서에 있다.
 4. 리허설 피드에서 `BR_TAGO_KJB` 노선의 정류장 id 가 전부 `BS_TAGO_KJB` 이고 stops.txt 에 있다(스크립트로 확인).
 5. check_stop_shape_distance --fail-over 통과(새 노선 over 0).
-6. #686 ③ 13노선: 리허설 피드에서 옛 운행이 없고 새 운행이 있다. 2l 보고서에 이 13개가 나오지 않는다.
+6. #686 ③ 13노선: 리허설 피드에서 옛 운행이 없고 새 운행이 있다(추가 못 한 노선은 옛 운행 유지, 결정됨 3). 2l 보고서에 이 13개가 나오지 않는다.
 7. 광주가 아닌 도시의 노선, 운행 수는 작업 5(a) 피드와 같다(③ 13개 빼고).
 8. 로컬 OTP: 광주 길찾기 3쌍(광주송정역 35.1374,126.7909 → 전남대 정문 35.1765,126.9122 / 유스퀘어 35.1601,126.8794 → 첨단공영차고지 부근 35.2200,126.8480 / 광주시청 35.1601,126.8514 → 충장로 35.1472,126.9177, 출발 2027-01-06(수, 공휴일 아님, 달력 창 안) 08:00)에서 `BR_TAGO_KJB` 노선 id 를 가진 구간의 번호가 모두 새 TAGO 번호 목록(info.tsv routeno)에 있고 옛 노선 전용 번호(예: 충효188)가 없다. 그런 구간이 3쌍 합쳐 1개 이상 있다(시외, 주변 시군 노선은 판정에서 뺀다).
 9. 교체 뒤 운영 API `GET /api/route/search`(RouteSearchController.java:47, VPS localhost:8080)로 합격 8 의 3쌍(출발 시각은 교체 다음 평일 08:00)을 조회하면 `BR_TAGO_KJB` 구간 번호가 새 번호다(합성 헤더 X-Nextroute-Synthetic: 1).
