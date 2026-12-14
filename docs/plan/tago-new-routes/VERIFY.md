@@ -27,3 +27,18 @@ verify-spec: FAIL
 - 확인 못 함: 광주 정류장 전부 KJB(운영 DB 덤프 근거, 검증자는 운영 접근 금지). 덤프는 2026-12-14 메인 세션에서 실행, 4,402개 전부 KJB
 
 verify-spec: PASS
+
+## codex (L 티어 2차 검토)
+- 실행 안 됨: codex-companion task 400 "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account"(model_not_in_accessible_catalog). 기본 모델 설정 문제. 판정 없음. 설정 고친 뒤 재실행 필요
+
+## verify-spec 2차 검토자 (Codex 대신 새 Opus, 2026-12-14)
+1 | major | 실행함 | add_seoul_routes.py:119 | 정차 이중 계산(도시 속도에 정차 포함 + 10초 추가, 광주 +12%, 전주 +28%) → 고침: 속도 = 선 길이 / (시간 - 10초 x (정류장 - 1)), 총 시간 테스트
+2 | major | 실행함 | 도시 속도 | 전주 47.7, 경산 37.0, 울산 35.9, 안동 35.1km/h 비현실 → 고침: 12~30km/h 자르기 + 보고, replace 노선은 자기 옛 운행 우선
+3 | minor | 줄만 | check_stop_shape_distance.py:83 | 2m 검사에 --baseline 주면 같은 id 옛 운행이 문제를 가림 → 고침: --baseline 없이, 필터는 같은 함수 사용
+4 | minor | 줄만 | make_tago_lines read_stations | waypoint 행 제외 규칙 없음 → 고침: 명시 + 테스트
+5 | minor | 줄만 | 합격 3, 10% 규칙 | 추가 수 등식이 빠짐 하나에 깨짐, 10% 범위 불명 → 고침: 추가 + 이유별 빠짐 = 367, 10% = stopFarFromLine + noLine, noInfo 30% 넘으면 작업 1 에서 멈춤
+6 | minor | 줄만 | 합격 8, 9, 11 | 날짜, API, 로그 패턴 없음 → 고침: 2027-01-06 08:00, GET /api/route/search, docker logs grep " ERROR " 교체 전후 비교
+7 | minor | 줄만 | 배포 | 입력, 출력 이름, 롤백 없음 → 고침: 명령, 예상 이름, cron, 롤백 절차 추가
+- 가정: 틀린 것 없음. 확인 못 함 = 광주 정류장 전부 KJB(운영 DB, 메인 세션 확인), TAGO 빈 정보 비율(작업 1)
+
+verify-spec: PASS
