@@ -62,7 +62,7 @@
 - [x] 3. add_tago_routes.py + 테스트
 - [x] 4. build_otp_graph.sh 2m + 2l 겹침 처리
 - [x] 5. 로컬 리허설 두 번: (a) --tago-refresh 만(2l 만 적용한 비교 기준 피드) (b) --tago-refresh + --tago-new-routes. 입력은 운영 직전 피드(…-seoulbus-pathways.gtfs.zip)를 `…-pathways-rehearsal.gtfs.zip` 으로 복사해 --from-zip 에 넘긴다(그대로 넘기면 (a) 출력이 운영 피드 `…-pathways-tagofix.gtfs.zip` 과 이름이 같아 새 거부 장치에 막힘). 보고서와 합격 3~7 확인
-- [ ] 6. 로컬 OTP 로 광주 길찾기 몇 개(합격 8)
+- [x] 6. 로컬 OTP 로 광주 길찾기 몇 개(합격 8)
 - [ ] 7. PR, 머지
 - [ ] 8. 새벽 재빌드와 교체(사용자 실행, 진행 여정 0), cron FEED 경로 교체
 - [ ] 9. 교체 뒤 운영 확인(합격 9~11), GPS 2시간 수집 후 H3 확인(합격 12)

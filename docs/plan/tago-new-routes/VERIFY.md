@@ -60,3 +60,10 @@ verify-code: FAIL dcbcd1902aba4dd82f1ef2075834deb831bbda22
 - 경계 feed has no service: 테스트 추가(test_missing_service_fails). info.tsv 파싱: CollectInfoTest
 - 경계 쉘 거부, 2l 걸러내기, 기본값: 기각. 쉘 단위 테스트 틀이 없고 리허설 (a), (b) 실행으로 확인함(2l 172 → 158, 플래그 없을 때 (a) 는 2m 없이 끝남)
 - gtfs-out 코드 시점: 23:31~23:34 사이 바뀐 것은 노트와 PLAN 뿐(git diff 로 확인 가능), 0b84523a 코드로 2m 재실행 결과는 노트에 있음
+
+## verify-code 2차 (같은 검증자, dcbcd190..a5ef8a5d)
+- 1, 2, 3 닫힘. 합격 2, 8 DONE(노트 근거). 9~12 는 교체 뒤 운영 항목(작업 8, 9)이라 PR 전 범위 밖으로 판단
+- 쉘 거부, 2l 걸러내기, 기본값 기각 수용
+- 참고(범위 밖): cell('startvehicletime','0') → 0000(00:00). 지금 info.tsv 에 이 값 없음
+
+verify-code: PASS a5ef8a5dff3b496dd704cc6fe72dbe5443347117
