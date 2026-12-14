@@ -42,3 +42,21 @@ verify-spec: PASS
 - 가정: 틀린 것 없음. 확인 못 함 = 광주 정류장 전부 KJB(운영 DB, 메인 세션 확인), TAGO 빈 정보 비율(작업 1)
 
 verify-spec: PASS
+
+## verify-code 1차 (Opus, dcbcd190)
+1 | minor | 실행함 | runner/add_tago_routes.py:72-82, :291, :320 | routes.tsv 중복 노선이면 route, trip 행이 두 번 나가고 exit 0 | probe_dup.py → rows 2, clashes [] | read_list 에서 중복이면 멈춤
+2 | minor | 실행함 | runner/add_tago_routes.py:99-109 | 막차가 배차 격자에 안 맞으면 막차가 빠짐(울산 1115 22:50 → 22:20 이 마지막) | probe → 22:20:00 | 막차 출발 덧붙임
+3 | minor | 줄만 | runner/collect_tago_route_info.py:47 | 3자리만 0 채움, 40(00:40) 같은 값은 noInfo | - | zfill(4)
+- 합격 2 PARTIAL(노트 확정에만 있음), 8 MISSING(기록 없음), 9~12 MISSING(배포 뒤)
+- 경계 MISSING: feed has no service, 쉘 거부, 2l 목록 걸러내기(awk), info.tsv 파싱, TAGO_NEW_ROUTES 기본값
+- 확인 못 함: 리허설 (a) 피드(디스크에 없음, 운영 tagofix 로 대체 비교), gtfs-out 이 HEAD 코드인지(빌드 23:31, 커밋 23:34)
+
+verify-code: FAIL dcbcd1902aba4dd82f1ef2075834deb831bbda22
+
+### 처리 (1차)
+- 1, 2, 3: 고침(0b84523a) + 테스트(test_route_listed_twice_fails, test_last_bus_kept_off_grid, CollectInfoTest)
+- 합격 2: 노트 ### 검증 에 옮겨 적음. 합격 8: 로컬 OTP 실행 결과를 노트 ### 검증 에 적음(23:58 빌드, KJB 구간 22개 전부 새 번호)
+- 합격 9~12: 교체 뒤 운영 확인 항목이라 PR 전 범위 밖(작업 8, 9)
+- 경계 feed has no service: 테스트 추가(test_missing_service_fails). info.tsv 파싱: CollectInfoTest
+- 경계 쉘 거부, 2l 걸러내기, 기본값: 기각. 쉘 단위 테스트 틀이 없고 리허설 (a), (b) 실행으로 확인함(2l 172 → 158, 플래그 없을 때 (a) 는 2m 없이 끝남)
+- gtfs-out 코드 시점: 23:31~23:34 사이 바뀐 것은 노트와 PLAN 뿐(git diff 로 확인 가능), 0b84523a 코드로 2m 재실행 결과는 노트에 있음
