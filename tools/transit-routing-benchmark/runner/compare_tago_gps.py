@@ -105,7 +105,9 @@ def load_gps(path: Path) -> tuple[dict[str, list[tuple[float, float]]], Counter]
 def load_gps_rows(path: Path) -> tuple[dict[str, list[dict]], Counter]:
     """route id → kept fixes (lat/lon as floats), after the stationary and terminus filters."""
     rows: dict[str, list[dict]] = defaultdict(list)
-    with open(path, encoding="utf-8") as f:
+    import gzip
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", encoding="utf-8") as f:
         for line in f:
             r = json.loads(line)
             if "err" in r or not r.get("lat") or not r.get("lon"):
