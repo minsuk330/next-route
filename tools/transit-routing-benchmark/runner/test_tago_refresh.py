@@ -409,5 +409,198 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(json.loads((tmp / "lines" / "R1.line.json").read_text())["points"], [[36.0, 127.0], [36.0, 127.001]])
 
 
+try:
+    import h3  # noqa: F401
+    HAS_H3 = True
+except ImportError:      # gps_cells needs h3; the rest of this suite stays stdlib
+    HAS_H3 = False
+
+DLAT_M = 1 / 110540      # degrees of latitude per metre
+
+
+def _feed_zip(path: Path, shapes: dict[str, list[tuple[float, float]]]) -> Path:
+    """Minimal GTFS for compare_tago_gps.py: route BR_TAGO_<id> with one shape each."""
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("routes.txt", "route_id\n" + "".join(f"BR_TAGO_{r}\n" for r in shapes))
+        z.writestr("trips.txt", "route_id,trip_id,shape_id\n" + "".join(f"BR_TAGO_{r},t{r},s{r}\n" for r in shapes))
+        z.writestr("shapes.txt", "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" + "".join(
+            f"s{r},{la},{lo},{k}\n" for r, pts in shapes.items() for k, (la, lo) in enumerate(pts)))
+    return path
+
+
+def _parallel_rows(rid: str, vehicles: list[str], east_m: float) -> list[dict]:
+    """Buses on a north-south line at lon 127.0 that leave it for a parallel road east_m to the
+    east between lat 36.005 and ~36.017 (1.3 km, a fix every 150 m / 30 s), plus terminus fixes."""
+    dlon = east_m / (111320 * 0.809)
+    rows = []
+    for n, v in enumerate(vehicles):
+        t = n * 3600
+        for k in range(8):                                   # on the line, ords 2..
+            rows.append({"t": t, "rid": rid, "v": v, "lat": 35.995 + k * 150 * DLAT_M, "lon": 127.0, "ord": 2})
+            t += 30
+        for k in range(9):                                   # parallel road, after stop P (ord 5)
+            rows.append({"t": t, "rid": rid, "v": v, "lat": 36.005 + k * 150 * DLAT_M, "lon": 127.0 + dlon,
+                         "ord": 5, "node": "P"})
+            t += 30
+        for k in range(8):                                   # back on the line
+            rows.append({"t": t, "rid": rid, "v": v, "lat": 36.019 + k * 150 * DLAT_M, "lon": 127.0, "ord": 7})
+            t += 30
+        rows.append({"t": t, "rid": rid, "v": v, "lat": 36.04, "lon": 127.0, "ord": 0})    # terminus (filtered)
+        rows.append({"t": t + 30, "rid": rid, "v": v, "lat": 36.041, "lon": 127.0, "ord": 9})
+    return rows
+
+
+LINE = [(35.99, 127.0), (36.04, 127.0)]
+
+
+@unittest.skipUnless(HAS_H3, "h3 not installed (pip install h3==4.5.1)")
+class GpsCellsTest(unittest.TestCase):
+    def _segs(self, rows, line=LINE):
+        import gps_cells as gc
+        traj = gc.trajectory_cells(rows)
+        return gc.off_segments(traj, gc.line_cells([line]))
+
+    def test_buses_on_the_line_make_no_deviation(self):
+        rows = [{"t": n * 3600 + k * 30, "v": v, "lat": 35.995 + k * 150 * DLAT_M, "lon": 127.0}
+                for n, v in enumerate("AB") for k in range(25)]
+        self.assertEqual(self._segs(rows), [])
+
+    def test_far_apart_fixes_on_a_bend_are_not_joined_across_it(self):
+        # L-shaped road: 1 km north then 1 km east; fixes 700 m before and after the corner,
+        # 60 s apart (990 m): a chord through the inside would be up to ~500 m off the road
+        import gps_cells as gc
+        corner = (36.0 + 1000 * DLAT_M, 127.0)
+        east = (corner[0], 127.0 + 1000 / (111320 * 0.809))
+        line = [(36.0, 127.0), corner, east]
+        rows = []
+        for n, v in enumerate("AB"):
+            rows.append({"t": n * 3600, "v": v, "lat": 36.0 + 300 * DLAT_M, "lon": 127.0})
+            rows.append({"t": n * 3600 + 60, "v": v, "lat": corner[0], "lon": 127.0 + 700 / (111320 * 0.809)})
+        self.assertEqual(self._segs(rows, line), [])
+        old = gc.MAX_GAP_M
+        try:                    # the guard is what keeps it clean
+            gc.MAX_GAP_M = 2000.0
+            self.assertNotEqual(self._segs(rows, line), [])
+        finally:
+            gc.MAX_GAP_M = old
+
+    def test_parallel_road_needs_two_passes(self):
+        two = self._segs(_parallel_rows("R", ["A", "B"], 400))
+        self.assertEqual(len(two), 1)
+        self.assertGreaterEqual(len(two[0]), 5)
+        self.assertEqual(self._segs(_parallel_rows("R", ["A"], 400)), [])
+
+    def test_waypoints_are_real_fixes_after_the_last_stop_and_spaced(self):
+        import gps_cells as gc
+        rows = _parallel_rows("R", ["A", "B"], 400)
+        traj = gc.trajectory_cells(rows)
+        seg = gc.off_segments(traj, gc.line_cells([LINE]))[0]
+        w = gc.pick_waypoints(seg, rows, traj)
+        self.assertTrue(1 <= len(w) <= 3)
+        self.assertEqual({(x["after_stop"], x["after_ord"]) for x in w}, {("P", 5)})
+        self.assertEqual([x["k"] for x in w], list(range(1, len(w) + 1)))
+        real = {(round(r["lat"], 6), round(r["lon"], 6)) for r in rows}
+        self.assertTrue(all((x["lat"], x["lon"]) in real for x in w))
+        lats = [x["lat"] for x in w]
+        self.assertEqual(lats, sorted(lats))             # in driving order (northbound)
+        for a, b in zip(w, w[1:]):
+            self.assertGreaterEqual(gc.hav((a["lat"], a["lon"]), (b["lat"], b["lon"])), gc.WAYPOINT_SPACING_M)
+
+    def test_city_quality(self):
+        import gps_cells as gc
+        rs = ["CWB1", "CWB2", "CWB3", "CWB4", "BSB1"]
+        self.assertEqual(gc.city_quality(rs, {"CWB1", "CWB2", "CWB3"}), ["CWB"])
+        self.assertEqual(gc.city_quality(rs, {"CWB1", "BSB1"}), [])
+        self.assertEqual(gc.city_quality(["BSB1", "BSB2"], {"BSB1", "BSB2"}), [])   # too few routes
+
+    def test_far_deviation_gets_no_waypoints(self):
+        import compare_tago_gps as cmp
+        rows = {"R": _parallel_rows("R", ["A", "B"], 1500)}
+        dev, low, wps = cmp.cell_report({"R": [LINE]}, rows)
+        self.assertTrue(dev["R"] and all(s["far"] for s in dev["R"]))
+        self.assertEqual(wps["R"], [])
+        dev, low, wps = cmp.cell_report({"R": [LINE]}, {"R": _parallel_rows("R", ["A", "B"], 400)})
+        self.assertFalse(dev["R"][0]["far"])
+        self.assertTrue(wps["R"])
+
+    def test_cli_waypoints_and_require_fixed(self):
+        import subprocess
+        tmp = Path(tempfile.mkdtemp())
+        here = Path(__file__).resolve().parent
+        (tmp / "pos.jsonl").write_text("\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B"], 400)) + "\n")
+        dlon = 400 / (111320 * 0.809)
+        fixed = [(35.99, 127.0), (36.005, 127.0), (36.005, 127.0 + dlon), (36.0175, 127.0 + dlon),
+                 (36.0175, 127.0), (36.04, 127.0)]
+        old = _feed_zip(tmp / "old.zip", {"R": LINE})
+        new = _feed_zip(tmp / "new.zip", {"R": fixed})
+        run = lambda *a: subprocess.run([sys.executable, str(here / "compare_tago_gps.py"), "--gps", str(tmp / "pos.jsonl"),  # noqa: E731
+                                         "--report", str(tmp / "r.json"), "--cells", *a], capture_output=True, text=True)
+        p = run("--feed", f"deployed={old}", "--waypoints-out", str(tmp / "w.tsv"),
+                "--deviations-geojson", str(tmp / "d.geojson"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        w = [l.split("\t") for l in (tmp / "w.tsv").read_text().splitlines() if not l.startswith("#")]
+        self.assertTrue(w and all(c[0] == "R" and c[1] == "P" and c[2] == "5" for c in w))
+        self.assertEqual(len(json.loads((tmp / "d.geojson").read_text())["features"]), 1)
+        ok = run("--feed", f"old={old}", "--feed", f"new={new}", "--require-fixed", str(tmp / "w.tsv"))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        bad = run("--feed", f"old={new}", "--feed", f"new={old}", "--require-fixed", str(tmp / "w.tsv"))
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn('"route": "R"', bad.stdout)
+
+
+class CompareWithoutCellsTest(unittest.TestCase):
+    def test_report_shape_is_unchanged_without_cells(self):
+        import subprocess
+        tmp = Path(tempfile.mkdtemp())
+        here = Path(__file__).resolve().parent
+        (tmp / "pos.jsonl").write_text("\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B"], 400)) + "\n")
+        feed = _feed_zip(tmp / "f.zip", {"R": LINE})
+        p = subprocess.run([sys.executable, str(here / "compare_tago_gps.py"), "--feed", f"x={feed}",
+                            "--gps", str(tmp / "pos.jsonl"), "--report", str(tmp / "r.json")],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(set(json.loads(p.stdout)), {"routes", "filter", "badP90Count"})
+        self.assertEqual(set(json.loads((tmp / "r.json").read_text())), {"filter", "badP90", "routes"})
+
+
+class WaypointInsertTest(unittest.TestCase):
+    LOOP = ["s0", "s1", "s2", "s3", "s2", "s1", "s0"]       # out and back, stops repeat
+
+    def _stations(self):
+        xs = [0, 1, 2, 3, 2, 1, 0]
+        return {"R": [(f"BS_TAGO_{s}", LAT, lon(x), s) for s, x in zip(self.LOOP, xs)]}
+
+    def test_inserts_after_the_occurrence_matching_ord(self):
+        st = self._stations()
+        north = LAT + 100 * DLAT_M
+        wps = {("R", "s1", 2): [(1, north, lon(1.3)), (2, north, lon(1.7))],     # outbound s1 → s2
+               ("R", "s2", 5): [(1, north, lon(1.5))]}                          # inbound s2 → s1
+        rep = ml.insert_waypoints(st, wps)
+        self.assertEqual(rep, {"waypointRoutes": 1, "waypointsInserted": 3, "waypointMissing": 0, "waypointDetour": 0})
+        ids = [s[0] for s in st["R"]]
+        self.assertEqual(ids, ["BS_TAGO_s0", "BS_TAGO_s1", "WP_R_2_1", "WP_R_2_2", "BS_TAGO_s2", "BS_TAGO_s3",
+                               "BS_TAGO_s2", "WP_R_5_1", "BS_TAGO_s1", "BS_TAGO_s0"])
+
+    def test_detour_and_missing_are_dropped(self):
+        st = self._stations()
+        before = list(st["R"])
+        rep = ml.insert_waypoints(st, {("R", "s1", 2): [(1, LAT + 5000 * DLAT_M, lon(1.5))],   # 5 km away
+                                       ("R", "zz", 3): [(1, LAT, lon(1.5))],                  # no such stop
+                                       ("Q", "s1", 2): [(1, LAT, lon(1.5))]})                 # no such route
+        self.assertEqual(rep, {"waypointRoutes": 0, "waypointsInserted": 0, "waypointMissing": 2, "waypointDetour": 1})
+        self.assertEqual(st["R"], before)
+
+    def test_no_waypoints_changes_nothing(self):
+        st = self._stations()
+        before = {k: list(v) for k, v in st.items()}
+        ml.insert_waypoints(st, {})
+        self.assertEqual(st, before)
+
+    def test_read_waypoints(self):
+        tmp = Path(tempfile.mkdtemp()) / "w.tsv"
+        tmp.write_text("# route_id\tafter_stop\tafter_ord\tk\tlat\tlon\tpasses\nR\ts1\t2\t2\t36.1\t127.2\t3\nR\ts1\t2\t1\t36.0\t127.1\t2\n")
+        self.assertEqual(ml.read_waypoints(tmp), {("R", "s1", 2): [(1, 36.0, 127.1), (2, 36.1, 127.2)]})
+
+
 if __name__ == "__main__":
     unittest.main()
