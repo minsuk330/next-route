@@ -44,8 +44,8 @@ def cell(field: str, v) -> str:
     if v is None:
         return ""
     s = str(v).strip().replace("\t", " ")
-    if field.endswith("vehicletime") and s.isdigit() and len(s) == 3:   # 600 → 0600 (JSON numbers lose the zero)
-        s = "0" + s
+    if field.endswith("vehicletime") and s.isdigit() and len(s) < 4:    # 600 → 0600, 40 → 0040 (JSON numbers lose zeros)
+        s = s.zfill(4)
     return s
 
 

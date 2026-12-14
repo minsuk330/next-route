@@ -70,14 +70,17 @@ def city(tago_id: str) -> str:
 
 
 def read_list(path: Path) -> list[tuple[str, str]]:
-    """(route id, mode) in file order."""
-    out = []
+    """(route id, mode) in file order; a route listed twice is an error (its rows would double)."""
+    out, seen = [], set()
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip() and not line.startswith("#"):
             c = line.split("\t")
             mode = c[2].strip() if len(c) > 2 else "add"
             if mode not in ("add", "replace"):
                 raise SystemExit(f"routes.tsv: mode must be add or replace: {line}")
+            if c[0] in seen:
+                raise SystemExit(f"routes.tsv lists {c[0]} twice")
+            seen.add(c[0])
             out.append((c[0], mode))
     return out
 
@@ -104,9 +107,10 @@ def departures(first: int, last: int, headway_min: int) -> list[int] | None:
     if headway_min <= 0:
         return [first] if last == first else [first, last]
     step = headway_min * 60
-    if (last - first) // step + 1 > MAX_TRIPS:
-        return None
-    return list(range(first, last + 1, step))
+    out = list(range(first, last + 1, step))
+    if out[-1] < last:
+        out.append(last)                  # the last bus runs even when it is off the headway grid
+    return None if len(out) > MAX_TRIPS else out
 
 
 def schedule(info: dict | None, name: str) -> tuple[list[tuple[str, str, list[int]]] | None, str | None]:

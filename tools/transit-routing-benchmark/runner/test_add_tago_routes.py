@@ -35,7 +35,7 @@ class ScheduleTest(unittest.TestCase):
         self.assertIsNone(why)
         self.assertEqual(s[0][0], "B1")
         self.assertEqual(s[0][2][:2], [6 * 3600, 7 * 3600 + 1800])
-        self.assertEqual(s[0][2][-1], 21 * 3600)
+        self.assertEqual(s[0][2][-1], 22 * 3600)                   # 21:00 then the 22:00 last bus off the grid
 
     def test_last_bus_after_midnight_wraps(self):
         s, _ = at.schedule(info(st="2300", et="0030", iv="30"), "x")
@@ -44,6 +44,11 @@ class ScheduleTest(unittest.TestCase):
     def test_no_headway_first_and_last_bus(self):
         self.assertEqual(at.schedule(info(st="0630", et="1945", iv=""), "나주600")[0][0][2], [6 * 3600 + 1800, 19 * 3600 + 2700])
         self.assertEqual(at.schedule(info(st="0555", et="0555", iv="0"), "559")[0][0][2], [5 * 3600 + 3300])
+
+    def test_last_bus_kept_off_grid(self):
+        deps = at.schedule(info(st="0500", et="2250", iv="40"), "1115")[0][0][2]
+        self.assertEqual(deps[-2:], [22 * 3600 + 1200, 22 * 3600 + 3000])
+        self.assertEqual(at.schedule(info(st="0600", et="0700", iv="30"), "x")[0][0][2], [21600, 23400, 25200])
 
     def test_too_many_trips_is_bad_headway(self):
         self.assertEqual(at.schedule(info(st="0000", et="2359", iv="1"), "x"), (None, "badHeadway"))
@@ -259,11 +264,47 @@ class RunTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_step()
 
+    def test_route_listed_twice_fails(self):
+        p = self.src / "routes.tsv"
+        p.write_text(p.read_text() + "KJB500\t24\tadd\tx\n")
+        with self.assertRaises(SystemExit):
+            self.run_step()
+
+    def test_missing_service_fails(self):
+        tables = {}
+        with zipfile.ZipFile(self.feed) as zb:
+            for n in zb.namelist():
+                tables[n] = list(csv.reader(io.TextIOWrapper(zb.open(n), encoding="utf-8")))
+        tables["calendar.txt"] = [r for r in tables["calendar.txt"] if r[0] != "B1"]
+        _zip(self.feed, tables)
+        with self.assertRaises(SystemExit):
+            self.run_step()
+
     def test_fail_share(self):
         (self.lines / "KJB500.line.json").unlink()
         (self.lines / "USB9.line.json").unlink()
         with self.assertRaises(SystemExit):                       # noLine 2 + far 1 of 4 > 50 %
             self.run_step()
+
+
+class CollectInfoTest(unittest.TestCase):
+    def test_parse_and_row(self):
+        import collect_tago_route_info as ci
+        body = {"response": {"body": {"items": {"item": {"routeno": "10-1", "startvehicletime": 600,
+                                                          "endvehicletime": 2200, "intervaltime": 90}}}}}
+        item = ci.parse(body)
+        row = ci.row("KJB105", "24", item, "t").split("\t")
+        self.assertEqual(row[2], "10-1")
+        self.assertEqual(row[6:9], ["0600", "2200", "90"])
+        self.assertEqual(ci.cell("endvehicletime", 40), "0040")
+        self.assertEqual(ci.cell("intervaltime", 5), "5")
+        self.assertIsNone(ci.parse({"response": {"body": {"items": ""}}}))
+        empty = ci.row("X", "24", None, "t").split("\t")
+        self.assertEqual(empty[2:11], [""] * 9)
+        # what add_tago_routes reads back
+        p = Path(tempfile.mkdtemp()) / "info.tsv"
+        p.write_text(ci.HEADER + "\n" + "\t".join(row) + "\n", encoding="utf-8")
+        self.assertEqual(at.read_info(p)["KJB105"]["intervaltime"], "90")
 
 
 class FeedCoordsTest(unittest.TestCase):
