@@ -119,8 +119,9 @@ public class OtpSeoulIdentityResolver {
         if (stop == null || route == null || !stop.group(2).equals(route.group(2))) {
             return Optional.empty();
         }
-        return tagoCityCodeLookup.cityCodeOfRoute(route.group(1))
-                .map(city -> new TagoBusIdentity(city, stop.group(1), route.group(1), routeName));
+        String routeId = currentTago(route.group(1));
+        return tagoCityCodeLookup.cityCodeOfRoute(routeId)
+                .map(city -> new TagoBusIdentity(city, currentTago(stop.group(1)), routeId, routeName));
     }
 
     /**
@@ -139,7 +140,7 @@ public class OtpSeoulIdentityResolver {
             return Optional.of(gyeonggi);
         }
         Matcher tago = match(TAGO_BUS_STOP, stopGtfsId);
-        return tago == null ? Optional.empty() : Optional.of(tago.group(1));
+        return tago == null ? Optional.empty() : Optional.of(currentTago(tago.group(1)));
     }
 
     /**
@@ -156,10 +157,16 @@ public class OtpSeoulIdentityResolver {
             return Optional.of(gyeonggi);
         }
         Matcher tago = match(TAGO_BUS_ROUTE, routeGtfsId);
-        if (tago == null || tagoCityCodeLookup.cityCodeOfRoute(tago.group(1)).isEmpty()) {
+        if (tago == null) {
             return Optional.empty();
         }
-        return Optional.of(tago.group(1));
+        String routeId = currentTago(tago.group(1));
+        return tagoCityCodeLookup.cityCodeOfRoute(routeId).isEmpty() ? Optional.empty() : Optional.of(routeId);
+    }
+
+    /** 인천 옛 TAGO id → 지금 id({@link TagoCityCodeLookup#renumbered}). 그 밖은 그대로. */
+    private String currentTago(String tagoId) {
+        return tagoCityCodeLookup.renumbered(tagoId).orElse(tagoId);
     }
 
     /** 서울 지하철 1~9호선: route 호선 + 좌표 최근접(라인 일치). */

@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>서울·경기 {@code 1:BS_TAGO_SEB|GGB<9자리>} → 9자리</li>
  *   <li>그 밖 TAGO {@code 1:BS_TAGO_BSB167850202} → 접두사 포함({@code BSB167850202}), 그 접두사의 실시간을 물을 수 있을 때만
- *       ({@link TagoCityCodeLookup#isRealtimePrefix})</li>
+ *       ({@link TagoCityCodeLookup#isRealtimePrefix}). 인천 옛 id 는 지금 TAGO id 로 바꾼다({@link TagoCityCodeLookup#renumbered})</li>
  *   <li>나머지 → empty</li>
  * </ul>
  *
@@ -44,7 +44,7 @@ public class BusRealtimeStopIds {
         }
         Matcher tago = TAGO.matcher(gtfsStopId);
         if (tago.matches() && tagoCityCodeLookup.isRealtimePrefix(tago.group(2))) {
-            return Optional.of(tago.group(1));
+            return Optional.of(current(tago.group(1)));
         }
         return Optional.empty();
     }
@@ -68,8 +68,12 @@ public class BusRealtimeStopIds {
         }
         Matcher tago = TAGO_REALTIME.matcher(id);
         if (tago.matches() && tagoCityCodeLookup.isRealtimePrefix(tago.group(1))) {
-            return Optional.of(id);
+            return Optional.of(current(id));
         }
         return Optional.empty();
+    }
+
+    private String current(String tagoId) {
+        return tagoCityCodeLookup.renumbered(tagoId).orElse(tagoId);
     }
 }

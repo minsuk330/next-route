@@ -63,6 +63,22 @@ public class InMemoryRegionalBusRouteStopStore implements RegionalBusRouteStopSt
     }
 
     @Override
+    public synchronized Set<String> tagoIdsWithPrefix(String prefix) {
+        Set<String> out = new java.util.HashSet<>();
+        routes.forEach((key, row) -> {
+            if (key.provider() != RegionalBusProvider.TAGO) {
+                return;
+            }
+            if (key.routeId().startsWith(prefix)) {
+                out.add(key.routeId());
+            }
+            row.stops().stream().map(RegionalRouteStop::stopId)
+                    .filter(id -> id != null && id.startsWith(prefix)).forEach(out::add);
+        });
+        return out;
+    }
+
+    @Override
     public synchronized Map<String, String> stopNumbers(java.util.Collection<String> stopIds) {
         Map<String, String> out = new LinkedHashMap<>();
         java.util.Set<String> conflicting = new java.util.HashSet<>();

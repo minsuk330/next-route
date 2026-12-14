@@ -93,6 +93,40 @@ class TagoCityCodeLookupTest {
     }
 
     @Test
+    @DisplayName("인천 재번호: 옛 ICB1 id 가 표에 없고 ICB3 id 가 있을 때만 바꾼다")
+    void incheonRenumbering() {
+        store.replaceRoute(RegionalBusProvider.TAGO, "ICB399000001", "1", "23", List.of(
+                new RegionalRouteStop("ICB369000096", "s", 1, null, null, null, null, null),
+                new RegionalRouteStop("ICB161000777", "kept", 2, null, null, null, null, null),
+                new RegionalRouteStop("ICB361000777", "twin", 3, null, null, null, null, null)), AT);
+        store.replaceRoute(RegionalBusProvider.TAGO, "ICB165000123", "2", "23", STOPS, AT);
+        lookup.refresh();
+
+        assertThat(lookup.renumbered("ICB169000096")).contains("ICB369000096");   // 정류장
+        assertThat(lookup.renumbered("ICB199000001")).contains("ICB399000001");   // 노선
+        assertThat(lookup.renumbered("ICB161000777")).isEmpty();                  // 옛 id 가 아직 TAGO 에 있음
+        assertThat(lookup.renumbered("ICB165000123")).isEmpty();                  // 옛 노선 id 그대로
+        assertThat(lookup.renumbered("ICB160000001")).isEmpty();                  // 새 id 도 없음
+        assertThat(lookup.renumbered("ICB369000096")).isEmpty();                  // 이미 지금 id
+        assertThat(lookup.renumbered("BSB169000096")).isEmpty();
+        assertThat(lookup.renumbered(null)).isEmpty();
+
+        BusRealtimeStopIds ids = new BusRealtimeStopIds(lookup);
+        assertThat(ids.of("1:BS_TAGO_ICB169000096")).contains("ICB369000096");
+        assertThat(ids.realtimeId("ICB169000096")).contains("ICB369000096");     // 여정에 저장된 옛 값
+        assertThat(ids.of("1:BS_TAGO_ICB161000777")).contains("ICB161000777");
+    }
+
+    @Test
+    @DisplayName("표가 비면 인천 id 를 바꾸지 않는다(지금과 같은 동작)")
+    void incheonRenumberingNeedsTable() {
+        lookup.refresh();
+
+        assertThat(lookup.renumbered("ICB169000096")).isEmpty();
+        assertThat(new BusRealtimeStopIds(lookup).of("1:BS_TAGO_ICB169000096")).contains("ICB169000096");
+    }
+
+    @Test
     @DisplayName("BusRealtimeStopIds: 표로 알게 된 접두사의 정류장도 실시간 id 를 낸다")
     void realtimeStopIdsUseLookup() {
         store.replaceRoute(RegionalBusProvider.TAGO, "TSB309000001", "1", "32050", STOPS, AT);
