@@ -607,6 +607,16 @@ def load_tago_full(path: Path) -> set[str]:
     return out
 
 
+def read_dropped_routes(source_dir: Path) -> set[str]:
+    """Route ids step 2m deletes and rebuilds (dropped-routes.tsv, written by build_otp_graph.sh):
+    their old trips must not keep a shared stop at its old coordinate."""
+    path = source_dir / "dropped-routes.tsv"
+    if not path.exists():
+        return set()
+    return {line.split("\t")[0].strip() for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")}
+
+
 def read_move_stops(source_dir: Path) -> set[str]:
     """TAGO stop ids (no prefix) of move-stops.tsv: shared stops TAGO moved that may follow it."""
     path = source_dir / "move-stops.tsv"
@@ -785,10 +795,19 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
     other_stops: set[str] = set()
     move_ids = {STOP_PREFIX + s for s in read_move_stops(gbis_dir)} if SKIP_SHARED_STOPS else set()
     move_users: dict[str, set[str]] = defaultdict(set)
+    dropped_trips: set[str] = set()
+    if SKIP_SHARED_STOPS:
+        dropped = read_dropped_routes(gbis_dir)
+        for r in trips_rows:
+            m = ROUTE_RE.match(r[T["route_id"]])
+            if m and m.group(1) in dropped:
+                dropped_trips.add(r[T["trip_id"]])
     for line in st:
         tid = line.split(",", 1)[0]
         if tid in gg_trip:
             old_rows[tid].append(next(csv.reader([line])))
+        elif tid in dropped_trips:
+            continue                     # step 2m deletes this trip: it pins no stop
         else:
             sid = line.split(",", 4)[3]
             other_stops.add(sid)

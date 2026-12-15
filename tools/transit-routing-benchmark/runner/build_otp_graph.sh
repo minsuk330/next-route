@@ -453,6 +453,11 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   cp "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/stations.tsv" "$TAGO_SRC/"
   [[ -s "$TAGO_REFRESH/waypoints.tsv" ]] && cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
   [[ -s "$TAGO_REFRESH/move-stops.tsv" ]] && cp "$TAGO_REFRESH/move-stops.tsv" "$TAGO_SRC/"   # shared stops that follow TAGO (guarded)
+  # routes step 2m deletes and rebuilds: their old trips must not pin shared stops in 2l
+  # (only those with a first bus in info.tsv: 2m keeps a replace route it cannot add, e.g. ADB212)
+  [[ -n "$TAGO_NEW_ROUTES" ]] && awk -F'\t' 'FILENAME == ARGV[1] { if ($0 !~ /^#/ && $7 != "") ok[$1] = 1; next }
+      $0 !~ /^#/ && $3 == "replace" && ($1 in ok) { print $1 }' \
+    "$TAGO_NEW_ROUTES/info.tsv" "$TAGO_NEW_ROUTES/routes.tsv" > "$TAGO_SRC/dropped-routes.tsv"
   if [[ -n "$TAGO_NEW_ROUTES" ]]; then
     # step 2m re-adds its replace routes and every route of its prefix cities: keep them out of 2l
     NEW_PREFIX="$TAGO_NEW_ROUTES/replace-prefix.txt"; [[ -f "$NEW_PREFIX" ]] || NEW_PREFIX=/dev/null
