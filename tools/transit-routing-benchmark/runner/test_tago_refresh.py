@@ -416,6 +416,69 @@ class TerminalStubTest(unittest.TestCase):
         self.assertAlmostEqual(float(rows[-1]["shape_pt_lon"]), lon(4) - 0.0011, places=5)
 
 
+
+class FullModeTest(unittest.TestCase):
+    """reason 'full': a route our feed has only the start of runs the whole TAGO list."""
+
+    def _case(self, reason):
+        tmp = Path(tempfile.mkdtemp())
+        stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{LAT}", f"{lon(k)}", f"s{k}", "0", "f", "1"] for k in range(5)]
+        src = _src(tmp, f"XXB100\t99\t1\t12\t0\t{reason}\n", stations, [[LAT, lon(0)], [LAT, lon(4)]])
+        stops = [[f"BS_TAGO_XXN{k}", "", f"{LAT:.6f}", f"{lon(k):.6f}"] for k in range(5)]
+        st = [["T1", "07:00:00", "07:00:00", "BS_TAGO_XXN0", "1", "0"], ["T1", "07:01:12", "07:01:12", "BS_TAGO_XXN1", "2", "360"]]
+        inp = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "old1"]], [["old1", "36", "127", "1"], ["old1", "36", "127.004", "2"]], ("XXB100",))
+        rep = _run(inp, src, tmp)
+        rows = [r for r in _read(tmp / "out.zip", "stop_times.txt") if r["trip_id"] == "T1"]
+        return rep, rows
+
+    def test_full_route_runs_the_whole_list_from_the_old_first_departure(self):
+        rep, rows = self._case("full")
+        self.assertEqual([r["stop_id"] for r in rows], [f"BS_TAGO_XXN{k}" for k in range(5)])
+        self.assertEqual(rows[0]["departure_time"], "07:00:00")
+        secs = [ag.parse_time(r["arrival_time"]) for r in rows]
+        self.assertEqual(secs, sorted(secs))
+        self.assertGreater(secs[-1] - secs[0], 4 * 60)        # ~1,440 m at the old 5 m/s
+        self.assertEqual(rep["spanHow"].get("full"), 1)
+
+    def test_other_routes_keep_the_old_extent(self):
+        rep, rows = self._case("stops")
+        self.assertEqual(len(rows), 2)
+        self.assertNotIn("full", rep["spanHow"])
+
+
+class MoveStopsTest(unittest.TestCase):
+    """move-stops.tsv: a shared stop TAGO moved goes to the TAGO coordinate when unlisted shapes still pass it."""
+
+    def _case(self, other_shape_lat):
+        tmp = Path(tempfile.mkdtemp())
+        stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{LAT}", f"{lon(k)}", f"s{k}", "0", "f", "1"] for k in range(4)]
+        src = _src(tmp, "XXB100\t99\t1\t12\t0\tstops\n", stations, [[LAT, lon(0)], [LAT, lon(3)]])
+        (src / "move-stops.tsv").write_text("# stop_id\treason\nXXN2\tmoved 160 m\n")
+        # the feed keeps XXN2 ~160 m north (an unlisted route O1 uses it)
+        stops = [[f"BS_TAGO_XXN{k}", "", f"{LAT + (0.00144 if k == 2 else 0):.6f}", f"{lon(k):.6f}"] for k in range(4)]
+        st = [["T1", f"07:0{k}:00", f"07:0{k}:10", f"BS_TAGO_XXN{k}", str(k + 1), str(k * 360.0)] for k in range(4)]
+        st += [["O1", "08:00:00", "08:00:00", "BS_TAGO_XXN2", "1", "0"], ["O1", "08:05:00", "08:05:00", "BS_TAGO_XXN3", "2", "360"]]
+        inp = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "old1"], ["BR_TAGO_XXB200", "B1", "O1", "old2"]],
+                    [["old1", "36", "127", "1"], ["old1", "36", "127.012", "2"],
+                     ["old2", f"{other_shape_lat}", f"{lon(2)}", "1"], ["old2", f"{other_shape_lat}", f"{lon(3)}", "2"]])
+        rep = _run(inp, src, tmp)
+        xy = {r["stop_id"]: r for r in _read(tmp / "out.zip", "stops.txt")}
+        return rep, xy
+
+    def test_moved_when_unlisted_shapes_pass_the_tago_coordinate(self):
+        rep, xy = self._case(LAT)
+        self.assertTrue(rep["moveStops"]["BS_TAGO_XXN2"]["moved"])
+        self.assertEqual(rep["rewritten"], 1)
+        self.assertEqual(xy["BS_TAGO_XXN2"]["stop_lat"], f"{LAT:.6f}")
+
+    def test_kept_when_an_unlisted_shape_is_far_from_it(self):
+        rep, xy = self._case(LAT + 0.003)                     # ~330 m from the TAGO coordinate
+        self.assertFalse(rep["moveStops"]["BS_TAGO_XXN2"]["moved"])
+        self.assertGreater(rep["moveStops"]["BS_TAGO_XXN2"]["maxShapeM"], 150)
+        self.assertEqual(rep["rewritten"], 0)
+        self.assertEqual(xy["BS_TAGO_XXN2"]["stop_lat"], f"{LAT + 0.00144:.6f}")
+
+
 class MinHopTest(unittest.TestCase):
     def test_same_point_stops_get_one_second_apart(self):
         times = [(0, 0, True), (100, 110, False), (110, 120, False), (200, 200, False)]

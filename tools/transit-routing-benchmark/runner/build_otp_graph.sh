@@ -452,6 +452,7 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   rm -rf "$TAGO_LINES" "$TAGO_SRC"; mkdir -p "$TAGO_LINES/gtfs-out" "$TAGO_SRC"
   cp "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/stations.tsv" "$TAGO_SRC/"
   [[ -s "$TAGO_REFRESH/waypoints.tsv" ]] && cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
+  [[ -s "$TAGO_REFRESH/move-stops.tsv" ]] && cp "$TAGO_REFRESH/move-stops.tsv" "$TAGO_SRC/"   # shared stops that follow TAGO (guarded)
   if [[ -n "$TAGO_NEW_ROUTES" ]]; then
     # step 2m re-adds its replace routes and every route of its prefix cities: keep them out of 2l
     NEW_PREFIX="$TAGO_NEW_ROUTES/replace-prefix.txt"; [[ -f "$NEW_PREFIX" ]] || NEW_PREFIX=/dev/null

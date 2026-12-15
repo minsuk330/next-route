@@ -86,6 +86,7 @@ TAGO_STOP_PREFIX = "BS_TAGO_"
 SKIP_SHARED_STOPS = False   # tago: never touch a stop row that a trip outside the list also uses
 ROUTE_FILTER: set[str] | None = None   # tago: only these route ids (the regex alone also matches SEB/GGB)
 SHAPE_ONLY_ROUTES: set[str] = set()    # tago: keep stops and times, swap the shape only
+FULL_ROUTES: set[str] = set()          # tago: our feed has only part of the route; run the whole TAGO list
 TIME_BY_SPEED = False       # tago: one-way trips get speed-based times (their new end has no old time)
 DWELL_S = 10                # KTDB dwell at every intermediate stop
 HALF_COVER_MIN = 0.5        # tago: an old one-way trip covering less of its half is a short run
@@ -596,20 +597,41 @@ def load_tago_routes(path: Path) -> tuple[set[str], set[str]]:
     return ids, shape_only
 
 
+def load_tago_full(path: Path) -> set[str]:
+    """Route ids whose reason column is 'full' (2025-03 GTFS has only part of the route)."""
+    out = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        c = line.split("\t")
+        if line.strip() and not line.startswith("#") and len(c) > 5 and c[5].strip() == "full":
+            out.add(c[0])
+    return out
+
+
+def read_move_stops(source_dir: Path) -> set[str]:
+    """TAGO stop ids (no prefix) of move-stops.tsv: shared stops TAGO moved that may follow it."""
+    path = source_dir / "move-stops.tsv"
+    if not path.exists():
+        return set()
+    return {line.split("\t")[0].strip() for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")}
+
+
 LOADER = load_gbis
 
 
 def configure(provider: str, tago_routes: Path | None = None) -> None:
     """Point the module at one provider's id rules and cache format."""
     global ROUTE_RE, STOP_PREFIX, SHAPE_TAG, REFRESH_NAMES, LOADER, WHOLE_ROUTE_WHEN_OFF_LINE
-    global SKIP_SHARED_STOPS, ROUTE_FILTER, SHAPE_ONLY_ROUTES, TIME_BY_SPEED
+    global SKIP_SHARED_STOPS, ROUTE_FILTER, SHAPE_ONLY_ROUTES, TIME_BY_SPEED, FULL_ROUTES
     SKIP_SHARED_STOPS, ROUTE_FILTER, SHAPE_ONLY_ROUTES, TIME_BY_SPEED = False, None, set(), False
+    FULL_ROUTES = set()
     if provider == "tago":
         if tago_routes is None:
             raise ValueError("provider tago needs the route list")
         ROUTE_RE, STOP_PREFIX, SHAPE_TAG, REFRESH_NAMES, LOADER, WHOLE_ROUTE_WHEN_OFF_LINE = (
             TAGO_ROUTE_RE, TAGO_STOP_PREFIX, "tago", False, load_tago, False)
         ROUTE_FILTER, SHAPE_ONLY_ROUTES = load_tago_routes(tago_routes)
+        FULL_ROUTES = load_tago_full(tago_routes)
         SKIP_SHARED_STOPS, TIME_BY_SPEED = True, True
     elif provider == "seoul":
         ROUTE_RE, STOP_PREFIX, SHAPE_TAG, REFRESH_NAMES, LOADER, WHOLE_ROUTE_WHEN_OFF_LINE = (
@@ -761,14 +783,51 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
     C = {c: i for i, c in enumerate(st_hdr)}
     old_rows: dict[str, list[list[str]]] = defaultdict(list)
     other_stops: set[str] = set()
+    move_ids = {STOP_PREFIX + s for s in read_move_stops(gbis_dir)} if SKIP_SHARED_STOPS else set()
+    move_users: dict[str, set[str]] = defaultdict(set)
     for line in st:
         tid = line.split(",", 1)[0]
         if tid in gg_trip:
             old_rows[tid].append(next(csv.reader([line])))
         else:
-            other_stops.add(line.split(",", 4)[3])
+            sid = line.split(",", 4)[3]
+            other_stops.add(sid)
+            if sid in move_ids:
+                move_users[sid].add(tid)
     for rows in old_rows.values():
         rows.sort(key=lambda r: int(r[C["stop_sequence"]]))
+
+    # tago: shared stops TAGO moved (move-stops.tsv) follow TAGO when every unlisted trip's old
+    # shape still passes the TAGO coordinate (else that route would lose its shape in OTP)
+    move_ok: set[str] = set()
+    move_rep: dict[str, dict] = {}
+    if SKIP_SHARED_STOPS and move_ids:
+        tago_ll = {}
+        for sts in _tago_stations(gbis_dir).values():
+            for s in sts:
+                tago_ll.setdefault(STOP_PREFIX + str(s["stationId"]), (float(s["y"]), float(s["x"])))
+        all_shape = {r[T["trip_id"]]: r[T["shape_id"]] for r in trips_rows}
+        want = {all_shape[t] for ts in move_users.values() for t in ts if t in all_shape}
+        pts: dict[str, list[tuple[int, float, float]]] = defaultdict(list)
+        rs = _reader(zin, "shapes.txt")
+        H = {c: i for i, c in enumerate(next(rs))}
+        for r in rs:
+            if r[H["shape_id"]] in want:
+                pts[r[H["shape_id"]]].append((int(r[H["shape_pt_sequence"]]), float(r[H["shape_pt_lat"]]),
+                                              float(r[H["shape_pt_lon"]])))
+        lines = {k: Line([(a, b) for _, a, b in sorted(v)]) for k, v in pts.items() if len(v) >= 2}
+        for sid in sorted(move_ids):
+            if sid not in tago_ll:
+                move_rep[sid] = {"moved": False, "reason": "notInList"}
+                continue
+            p = _to_m(*tago_ll[sid])
+            ds = [_nearest(lines[all_shape[t]], p)[0] for t in move_users.get(sid, ())
+                  if all_shape.get(t) in lines]
+            far = round(max(ds, default=0.0))
+            move_rep[sid] = {"moved": far <= OFF_LINE_M, "maxShapeM": far, "otherTrips": len(move_users.get(sid, ()))}
+            if far <= OFF_LINE_M:
+                move_ok.add(sid)
+    pinned = other_stops - move_ok
 
     gg_shapes = {trip_shape[t] for t in gg_trip}
     sh_hdr = next(_reader(zin, "shapes.txt"))
@@ -809,7 +868,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             if gbis_cache[route9] is None:
                 rep["gbisMissingRoutes"].append(route9)
             elif SKIP_SHARED_STOPS:
-                gbis_cache[route9] = extend_terminal_stubs(gbis_cache[route9], route9, stop_ll, other_stops, rep)
+                gbis_cache[route9] = extend_terminal_stubs(gbis_cache[route9], route9, stop_ll, pinned, rep)
         g = gbis_cache[route9]
         rr = rep["routes"].setdefault(route9, Counter())
         if g is None:
@@ -830,11 +889,13 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             old_len = 0.0
         if route9 in SHAPE_ONLY_ROUTES:
             rep["shapeOnlyListed"] += 1
+        elif route9 in FULL_ROUTES and len(g.stations) >= 2:
+            span = (0, len(g.stations) - 1, "full")
         elif g.stations and TIME_BY_SPEED:
             span = choose_span_tago(g, old9, [stop_xy.get(s) for s in old_ids], is_loop)
         elif g.stations:
             span = choose_span(g, suffix, old9, [stop_xy.get(s) for s in old_ids], is_loop)
-        if span is not None:
+        if span is not None and span[2] != "full":       # full: growing the run is the point
             new_len = g.station_meas[span[1]] - g.station_meas[span[0]]
             if old_len > 0 and not (old_len / SPAN_LENGTH_RATIO - SPAN_LENGTH_SLACK_M
                                     <= new_len <= old_len * SPAN_LENGTH_RATIO + SPAN_LENGTH_SLACK_M):
@@ -848,7 +909,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             meas = g.station_meas[a:b + 1]
             if meas[-1] <= meas[0]:
                 times = None
-            elif TIME_BY_SPEED and (not is_loop or how == "loopExtended"):
+            elif TIME_BY_SPEED and (not is_loop or how in ("loopExtended", "full")):
                 times = synthesize_by_speed(old_times, old_len, meas)
                 rep["timeBySpeed"] += times is not None
             else:
@@ -907,7 +968,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             final_xy = []
             for s in sts:
                 sid = STOP_PREFIX + str(s["stationId"])
-                final_xy.append(stop_xy[sid] if sid in other_stops and sid in stop_xy else _to_m(s["y"], s["x"]))
+                final_xy.append(stop_xy[sid] if sid in pinned and sid in stop_xy else _to_m(s["y"], s["x"]))
             _, off = monotone_measures(g.line, final_xy)
             if max(off) > OFF_LINE_M:
                 rep["unchanged"]["stopOffLine"] += 1
@@ -939,13 +1000,13 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
         rr["listStations"] = len({str(s["stationId"]) for s in g.stations})
         rep["stopResidualM"].extend(g.station_resid[a:b + 1])
 
-    frozen = other_stops
+    frozen = pinned
     if SKIP_SHARED_STOPS:
         # tago: a stop is frozen (keeps its old coordinate) when a trip outside the list or a
         # listed trip left on its old shape uses it.  Freezing can push a rewritten trip's stop
         # off its new line, which reverts that trip and may freeze more stops: repeat until stable.
         while True:
-            frozen = set(other_stops)
+            frozen = set(pinned)
             for tid in gg_trip:
                 if tid not in rewritten_sts:
                     frozen.update(r[C["stop_id"]] for r in old_rows.get(tid, ()))
@@ -1005,7 +1066,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
                 renamed += 1
             lat, lon = station_votes[sid].most_common(1)[0][0]
             move = math.dist(stop_xy[sid], _to_m(lat, lon))
-            if sid in other_stops and move > SHARED_STOP_MOVE_M:
+            if sid in other_stops and sid not in move_ok and move > SHARED_STOP_MOVE_M:
                 kept_shared += 1
                 continue
             r[S["stop_lat"]], r[S["stop_lon"]] = f"{lat:.6f}", f"{lon:.6f}"
@@ -1103,6 +1164,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
         "shapeOnlyRoutesOver150M": sorted(k for k, v in rep["routes"].items() if v["shapeOnlyMaxResidualM"] > 150),
         "terminalStubs": dict(sorted(rep["terminalStubs"].items())),
         "terminalStubSkipped": dict(rep["terminalStubSkipped"]),
+        "moveStops": move_rep,
         "perRoute": {k: dict(v) for k, v in sorted(rep["routes"].items())},
     }
     report_path.write_text(json.dumps(summary, ensure_ascii=False, indent=1))
