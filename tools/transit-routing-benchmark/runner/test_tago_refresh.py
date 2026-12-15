@@ -479,6 +479,28 @@ class MoveStopsTest(unittest.TestCase):
         self.assertEqual(xy["BS_TAGO_XXN2"]["stop_lat"], f"{LAT + 0.00144:.6f}")
 
 
+
+class DroppedRoutesTest(unittest.TestCase):
+    """A route step 2m replaces does not pin a shared stop in 2l (its old trips are deleted)."""
+
+    def test_stop_used_only_by_a_dropped_route_follows_tago(self):
+        for dropped, moved in ((True, True), (False, False)):
+            tmp = Path(tempfile.mkdtemp())
+            stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{LAT}", f"{lon(k)}", f"s{k}", "0", "f", "1"] for k in range(4)]
+            src = _src(tmp, "XXB100\t99\t1\t12\t0\tstops\n", stations, [[LAT, lon(0)], [LAT, lon(3)]])
+            if dropped:
+                (src / "dropped-routes.tsv").write_text("XXB200\n")
+            stops = [[f"BS_TAGO_XXN{k}", "", f"{LAT + (0.0018 if k == 2 else 0):.6f}", f"{lon(k):.6f}"] for k in range(4)]
+            st = [["T1", f"07:0{k}:00", f"07:0{k}:10", f"BS_TAGO_XXN{k}", str(k + 1), str(k * 360.0)] for k in range(4)]
+            st += [["O1", "08:00:00", "08:00:00", "BS_TAGO_XXN2", "1", "0"], ["O1", "08:05:00", "08:05:00", "BS_TAGO_XXN3", "2", "360"]]
+            inp = _feed(tmp, stops, st, [["BR_TAGO_XXB100", "B1", "T1", "old1"], ["BR_TAGO_XXB200", "B1", "O1", "old2"]],
+                        [["old1", "36", "127", "1"], ["old1", "36", "127.012", "2"], ["old2", "36.0018", "127.008", "1"], ["old2", "36", "127.012", "2"]])
+            rep = _run(inp, src, tmp)
+            xy = {r["stop_id"]: r for r in _read(tmp / "out.zip", "stops.txt")}
+            self.assertEqual(rep["rewritten"], 1 if moved else 0, dropped)
+            self.assertEqual(xy["BS_TAGO_XXN2"]["stop_lat"], f"{LAT:.6f}" if moved else f"{LAT + 0.0018:.6f}")
+
+
 class MinHopTest(unittest.TestCase):
     def test_same_point_stops_get_one_second_apart(self):
         times = [(0, 0, True), (100, 110, False), (110, 120, False), (200, 200, False)]
