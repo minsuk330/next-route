@@ -523,6 +523,65 @@ def load_tago(source_dir: Path, route_id: str) -> Gbis | None:
     return g
 
 
+STUB_MAX_M = 300.0   # tago: a terminus up to this far past the end of its line gets a straight stub
+STUB_END_M = 30.0    # ... when its nearest line point is this close to that end (past it, not beside)
+
+
+def _nearest(line: Line, p: tuple[float, float]) -> tuple[float, float]:
+    """(distance, measure) of the globally nearest point of the line."""
+    return min((line._project(p, i) for i in range(len(line.xy) - 1)), default=(float("inf"), 0.0))
+
+
+def extend_terminal_stubs(g: Gbis, route_id: str, stop_ll: dict[str, tuple[float, float]],
+                          other_stops: set[str], rep: dict) -> Gbis:
+    """Extend a pfaedle line to a terminus that lies past one of its ends.
+
+    pfaedle stops at the road network; a depot terminus (Ulsan 명촌차고지) can sit 185 m past the
+    line end, and one stop over OFF_LINE_M keeps every trip of the route on its old shape.  A
+    terminus that is OFF_LINE_M..STUB_MAX_M from the line, with its nearest line point at that
+    end, is appended (prepended) to the line as a straight stub.  The terminus is taken where the
+    feed will keep it: a stop that unlisted trips also use keeps its old coordinate.  A terminus
+    within OFF_LINE_M already passes and is left alone, so other routes' shapes do not change.
+    """
+    if g.line is None or len(g.stations) < 2:
+        return g
+
+    def eff(s: dict) -> tuple[float, float]:
+        sid = STOP_PREFIX + str(s["stationId"])
+        if sid in other_stops and sid in stop_ll:
+            return stop_ll[sid]
+        return float(s["y"]), float(s["x"])
+
+    ends: dict[str, tuple[tuple[float, float], int]] = {}
+    for which, s, end_m in (("first", g.stations[0], 0.0), ("last", g.stations[-1], g.line.length)):
+        ll = eff(s)
+        d, m = _nearest(g.line, _to_m(*ll))
+        if d <= OFF_LINE_M:
+            continue
+        if d > STUB_MAX_M:
+            rep["terminalStubSkipped"]["tooFar"] += 1
+            continue
+        if abs(m - end_m) > STUB_END_M:
+            rep["terminalStubSkipped"]["notAtEnd"] += 1
+            continue
+        ends[which] = (ll, round(d))
+    if not ends:
+        return g
+    latlon = ([ends["first"][0]] if "first" in ends else []) + list(g.line.latlon) \
+        + ([ends["last"][0]] if "last" in ends else [])
+    line = Line(latlon)
+    pts = [_to_m(float(s["y"]), float(s["x"])) for s in g.stations]
+    if "first" in ends:
+        pts[0] = _to_m(*ends["first"][0])
+    if "last" in ends:
+        pts[-1] = _to_m(*ends["last"][0])
+    out = Gbis(line=line, stations=g.stations, turn=g.turn)
+    out.station_meas, out.station_resid = monotone_measures(line, pts, first_may_be_line_start=True)
+    rep["terminalStubs"][route_id] = {"first": ends["first"][1] if "first" in ends else None,
+                                      "last": ends["last"][1] if "last" in ends else None}
+    return out
+
+
 def load_tago_routes(path: Path) -> tuple[set[str], set[str]]:
     """(route ids, shape-only route ids) from the refresh list TSV
     (route_id, city_code, name, farNew, farGone, reason; '#' lines are comments)."""
@@ -693,6 +752,7 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
     S = {c: i for i, c in enumerate(stops_hdr)}
     stops_rows = list(rd)
     stop_xy = {r[S["stop_id"]]: _to_m(float(r[S["stop_lat"]]), float(r[S["stop_lon"]])) for r in stops_rows}
+    stop_ll = {r[S["stop_id"]]: (float(r[S["stop_lat"]]), float(r[S["stop_lon"]])) for r in stops_rows}
 
     # pass 1: Gyeonggi trips' stop_times + stops used by other trips
     st = _lines(zin, "stop_times.txt")
@@ -722,7 +782,8 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
     station_name: dict[str, str] = {}
     rep = {"trips": len(gg_trip), "rewritten": 0, "shapeOnly": 0, "unchanged": Counter(),
            "spanHow": Counter(), "spanLengthRejected": 0, "timeRejected": 0, "routes": {}, "stopResidualM": [], "shapeOnlyResidualM": [],
-           "gbisMissingRoutes": [], "shapeOnlyListed": 0, "timeBySpeed": 0}
+           "gbisMissingRoutes": [], "shapeOnlyListed": 0, "timeBySpeed": 0,
+           "terminalStubs": {}, "terminalStubSkipped": Counter()}
     covered: dict[str, set[str]] = {}
     rewritten_sts: dict[str, tuple[str, list[dict], str]] = {}
     existing_shape_ids = set(shape_users)
@@ -747,6 +808,8 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
             gbis_cache[route9] = LOADER(gbis_dir, route9)
             if gbis_cache[route9] is None:
                 rep["gbisMissingRoutes"].append(route9)
+            elif SKIP_SHARED_STOPS:
+                gbis_cache[route9] = extend_terminal_stubs(gbis_cache[route9], route9, stop_ll, other_stops, rep)
         g = gbis_cache[route9]
         rr = rep["routes"].setdefault(route9, Counter())
         if g is None:
@@ -1038,6 +1101,8 @@ def run(in_zip: Path, out_zip: Path, gbis_dir: Path, report_path: Path) -> dict:
         # (ShapeGeometryTooFar) and draws those hops straight.
         "shapeOnlyResidualM": dist(rep["shapeOnlyResidualM"]),
         "shapeOnlyRoutesOver150M": sorted(k for k, v in rep["routes"].items() if v["shapeOnlyMaxResidualM"] > 150),
+        "terminalStubs": dict(sorted(rep["terminalStubs"].items())),
+        "terminalStubSkipped": dict(rep["terminalStubSkipped"]),
         "perRoute": {k: dict(v) for k, v in sorted(rep["routes"].items())},
     }
     report_path.write_text(json.dumps(summary, ensure_ascii=False, indent=1))

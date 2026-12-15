@@ -320,6 +320,102 @@ class TagoFixesTest(unittest.TestCase):
         ag.configure("gbis")
 
 
+STUB = 0.00205   # ~185 m of longitude at LAT
+
+
+class TerminalStubTest(unittest.TestCase):
+    """A terminus 150..300 m past the end of the pfaedle line: the line is extended to it."""
+
+    def _case(self, line, n4=(LAT, None), feed_n4=None, n2_north=0.0, shared_n4=False):
+        tmp = Path(tempfile.mkdtemp())
+        coords = [(LAT + (n2_north if k == 2 else 0), lon(k)) for k in range(5)]
+        if n4[1] is not None:
+            coords[4] = n4
+        stations = [["XXB100", "99", f"XXN{k}", str(k + 1), "f", f"{la}", f"{lo}", f"s{k}", "0", "f", "1"]
+                    for k, (la, lo) in enumerate(coords)]
+        src = _src(tmp, "XXB100\t99\t1\t12\t0\tstops\n", stations, line)
+        fc = list(coords)
+        fc[2] = (LAT, lon(2))
+        if feed_n4:
+            fc[4] = feed_n4
+        stops = [[f"BS_TAGO_XXN{k}", "", f"{la:.6f}", f"{lo:.6f}"] for k, (la, lo) in enumerate(fc)]
+        st = [["T1", f"07:0{k}:00", f"07:0{k}:10", f"BS_TAGO_XXN{k}", str(k + 1), str(k * 360.0)] for k in range(5)]
+        trips = [["BR_TAGO_XXB100", "B1", "T1", "old1"]]
+        shapes = [["old1", "36", "127", "1"], ["old1", "36", "127.016", "2"]]
+        routes = ("XXB100",)
+        if shared_n4:
+            st += [["O1", "08:00:00", "08:00:00", "BS_TAGO_XXN4", "1", "0"], ["O1", "08:05:00", "08:05:00", "BS_TAGO_XXN3", "2", "360"]]
+            trips.append(["BR_TAGO_XXB200", "B1", "O1", "old2"])
+            shapes += [["old2", "36", "127", "1"], ["old2", "36", "127.004", "2"]]
+            routes = ("XXB100", "XXB200")
+        inp = _feed(tmp, stops, st, trips, shapes, routes)
+        rep = _run(inp, src, tmp)
+        return tmp, rep
+
+    def _shape_of(self, tmp, trip="T1"):
+        sid = {r["trip_id"]: r["shape_id"] for r in _read(tmp / "out.zip", "trips.txt")}[trip]
+        rows = sorted((r for r in _read(tmp / "out.zip", "shapes.txt") if r["shape_id"] == sid),
+                      key=lambda r: int(r["shape_pt_sequence"]))
+        return sid, rows
+
+    def test_last_stop_past_the_line_end_gets_a_stub(self):
+        tmp, rep = self._case([[LAT, lon(0)], [LAT, lon(4) - STUB]])
+        self.assertEqual(rep["rewritten"], 1)
+        self.assertIn("XXB100", rep["terminalStubs"])
+        self.assertAlmostEqual(rep["terminalStubs"]["XXB100"]["last"], 185, delta=5)
+        self.assertIsNone(rep["terminalStubs"]["XXB100"]["first"])
+        sid, rows = self._shape_of(tmp)
+        self.assertAlmostEqual(float(rows[-1]["shape_pt_lon"]), lon(4), places=5)
+        st = [r for r in _read(tmp / "out.zip", "stop_times.txt") if r["trip_id"] == "T1"]
+        self.assertEqual(st[-1]["stop_id"], "BS_TAGO_XXN4")
+        xy = [ag._to_m(float(r["shape_pt_lat"]), float(r["shape_pt_lon"])) for r in rows]
+        length = sum(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** .5 for a, b in zip(xy, xy[1:]))
+        self.assertAlmostEqual(float(st[-1]["shape_dist_traveled"]) - float(st[0]["shape_dist_traveled"]), length, delta=1)
+
+    def test_first_stop_before_the_line_start_gets_a_stub(self):
+        tmp, rep = self._case([[LAT, lon(0) + STUB], [LAT, lon(4)]])
+        self.assertEqual(rep["rewritten"], 1)
+        self.assertAlmostEqual(rep["terminalStubs"]["XXB100"]["first"], 185, delta=5)
+        sid, rows = self._shape_of(tmp)
+        self.assertAlmostEqual(float(rows[0]["shape_pt_lon"]), lon(0), places=5)
+
+    def test_middle_stop_off_the_line_is_still_kept(self):
+        tmp, rep = self._case([[LAT, lon(0)], [LAT, lon(4)]], n2_north=0.00167)   # ~185 m north
+        self.assertEqual(rep["rewritten"], 0)
+        self.assertEqual(rep["unchanged"].get("stopOffLine"), 1)
+        self.assertEqual(rep["terminalStubs"], {})
+
+    def test_terminal_beside_the_middle_of_the_line_is_not_stubbed(self):
+        # line runs 360 m past N4; N4 sits 185 m north of the line, its foot is mid-line
+        tmp, rep = self._case([[LAT, lon(0)], [LAT, lon(5)]], n4=(LAT + 0.00167, lon(4)))
+        self.assertEqual(rep["rewritten"], 0)
+        self.assertEqual(rep["terminalStubs"], {})
+        self.assertEqual(rep["terminalStubSkipped"].get("notAtEnd"), 1)
+
+    def test_terminal_too_far_past_the_end_is_not_stubbed(self):
+        tmp, rep = self._case([[LAT, lon(0)], [LAT, lon(4) - 2 * STUB]])   # ~370 m
+        self.assertEqual(rep["rewritten"], 0)
+        self.assertEqual(rep["terminalStubs"], {})
+        self.assertEqual(rep["terminalStubSkipped"].get("tooFar"), 1)
+
+    def test_shared_terminal_is_stubbed_to_its_kept_feed_coordinate(self):
+        # TAGO N4 is on the line end; the feed keeps N4 185 m further east (another route uses it)
+        tmp, rep = self._case([[LAT, lon(0)], [LAT, lon(4)]], feed_n4=(LAT, lon(4) + STUB), shared_n4=True)
+        self.assertEqual(rep["rewritten"], 1)
+        self.assertAlmostEqual(rep["terminalStubs"]["XXB100"]["last"], 185, delta=5)
+        sid, rows = self._shape_of(tmp)
+        self.assertAlmostEqual(float(rows[-1]["shape_pt_lon"]), lon(4) + STUB, places=5)
+        n4 = {r["stop_id"]: r for r in _read(tmp / "out.zip", "stops.txt")}["BS_TAGO_XXN4"]
+        self.assertEqual(n4["stop_lon"], f"{lon(4) + STUB:.6f}")
+
+    def test_terminal_within_the_limit_keeps_the_line(self):
+        tmp, rep = self._case([[LAT, lon(0)], [LAT, lon(4) - 0.0011]])     # ~100 m: already passes
+        self.assertEqual(rep["rewritten"], 1)
+        self.assertEqual(rep["terminalStubs"], {})
+        sid, rows = self._shape_of(tmp)
+        self.assertAlmostEqual(float(rows[-1]["shape_pt_lon"]), lon(4) - 0.0011, places=5)
+
+
 class MinHopTest(unittest.TestCase):
     def test_same_point_stops_get_one_second_apart(self):
         times = [(0, 0, True), (100, 110, False), (110, 120, False), (200, 200, False)]
