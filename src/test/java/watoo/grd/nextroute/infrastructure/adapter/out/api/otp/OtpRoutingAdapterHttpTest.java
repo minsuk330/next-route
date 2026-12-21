@@ -659,4 +659,24 @@ class OtpRoutingAdapterHttpTest {
 
         assertThat(((RoutingFailure) call()).kind()).isEqualTo(RoutingFailure.Kind.TIMEOUT);
     }
+
+    @Test
+    @DisplayName("도착을 역 id 로 보내면 결과에 destinationStationSnapped=true(dest-access-point), 출발만 역이거나 좌표면 false")
+    void destinationStationSnapIsCarriedOnResult() throws Exception {
+        loadStations(37.4902, 127.02, "SUBWAY");   // 도착(37.49,127.02) 옆 승강장
+        enqueueSuccess();
+        enqueueSuccess();
+
+        RoutingOutcome toStation = call(Set.of(), "o", "가역");
+        RoutingOutcome toPlace = call(Set.of(), "o", "경인중학교");
+
+        assertThat(sentVariables().path("destination").path("location").has("stopLocation")).isTrue();
+        assertThat(((watoo.grd.nextroute.application.route.routing.RoutingResult) toStation).destinationStationSnapped())
+                .isTrue();
+        assertThat(((watoo.grd.nextroute.application.route.routing.RoutingResult) toPlace).destinationStationSnapped())
+                .isFalse();
+        // 추가 검색 결과를 풀에 모아 다시 만드는 복사본(withItineraries)도 값을 잃지 않는다(VERIFY #8)
+        assertThat(((watoo.grd.nextroute.application.route.routing.RoutingResult) toStation)
+                .withItineraries(java.util.List.of()).destinationStationSnapped()).isTrue();
+    }
 }

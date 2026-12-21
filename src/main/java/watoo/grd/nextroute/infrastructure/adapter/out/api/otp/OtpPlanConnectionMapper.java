@@ -74,6 +74,23 @@ public class OtpPlanConnectionMapper {
                 departureAt, List.of(), itineraries);
     }
 
+    /**
+     * 도보만 질의(walkLeg.graphql) 응답의 첫 일정 첫 구간(dest-access-point). 일정이 없거나 첫 구간이 도보가 아니면 빈 값.
+     * 구간 변환은 {@link #map} 과 같은 {@code toLeg} 다 — 경로선, 걷기 안내, 거리, 시간이 본 검색의 도보 구간과 같은 규칙.
+     */
+    public java.util.Optional<RoutingLeg> firstWalkLeg(JsonNode root) {
+        JsonNode edges = root.path("data").path("planConnection").path("edges");
+        if (!edges.isArray() || edges.isEmpty()) {
+            return java.util.Optional.empty();
+        }
+        JsonNode legs = edges.get(0).path("node").path("legs");
+        if (!legs.isArray() || legs.isEmpty()) {
+            return java.util.Optional.empty();
+        }
+        RoutingLeg leg = toLeg(legs.get(0), null);
+        return leg.mode() == RoutingMode.WALK ? java.util.Optional.of(leg) : java.util.Optional.empty();
+    }
+
     private RoutingFailure classifyRoutingErrors(JsonNode routingErrors) {
         if (!routingErrors.isArray() || routingErrors.isEmpty()) {
             return null;

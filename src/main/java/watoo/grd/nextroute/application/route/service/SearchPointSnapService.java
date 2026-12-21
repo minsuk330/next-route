@@ -150,6 +150,14 @@ public class SearchPointSnapService {
      * 1위 경로의 그 끝 구간이 도보이고 distance > 0 일 때만 판정한다(역 이름이면 어댑터가 역에서 출발시켜 도보가 없다).
      */
     public void recordVerification(SnapPair pair, @Nullable RouteSearchResult result) {
+        recordVerification(pair, result, false);
+    }
+
+    /**
+     * @param skipDestination 도착 쪽은 보지 않는다. 도착 출입구(dest-access-point)가 마지막 도보를 주출입구까지로 바꿨으면 끝점이
+     *                        옮긴 점이 아니라 주출입구라 mismatch 가 거짓으로 오른다(VERIFY #2)
+     */
+    public void recordVerification(SnapPair pair, @Nullable RouteSearchResult result, boolean skipDestination) {
         try {
             if (pair == null || result == null || result.paths() == null || result.paths().isEmpty()) {
                 return;
@@ -159,7 +167,9 @@ public class SearchPointSnapService {
                 return;
             }
             verifyEnd(Endpoint.ORIGIN, pair.origin(), subs.get(0), true);
-            verifyEnd(Endpoint.DESTINATION, pair.destination(), subs.get(subs.size() - 1), false);
+            if (!skipDestination) {
+                verifyEnd(Endpoint.DESTINATION, pair.destination(), subs.get(subs.size() - 1), false);
+            }
         } catch (RuntimeException e) {
             log.debug("[PointSnap] verify skipped: {}", e.toString());
         }
