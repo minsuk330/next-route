@@ -1,0 +1,13 @@
+{
+  "data": {
+    "planConnection": {
+      "edges": [],
+      "routingErrors": [
+        {
+          "code": "NO_TRANSIT_CONNECTION",
+          "description": "x"
+        }
+      ]
+    }
+  }
+}

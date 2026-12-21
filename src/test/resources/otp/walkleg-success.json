@@ -1,0 +1,102 @@
+{
+  "data": {
+    "planConnection": {
+      "edges": [
+        {
+          "node": {
+            "duration": 607,
+            "walkDistance": 769.7,
+            "walkTime": 607,
+            "legs": [
+              {
+                "mode": "WALK",
+                "duration": 607,
+                "distance": 769.7,
+                "start": {
+                  "scheduledTime": "2026-12-22T09:00:00+09:00"
+                },
+                "end": {
+                  "scheduledTime": "2026-12-22T09:10:07+09:00"
+                },
+                "from": {
+                  "name": "Origin",
+                  "lat": 37.49456,
+                  "lon": 126.85843,
+                  "stop": null
+                },
+                "to": {
+                  "name": "Destination",
+                  "lat": 37.497587,
+                  "lon": 126.853919,
+                  "stop": null
+                },
+                "steps": [
+                  {
+                    "distance": 191.09,
+                    "relativeDirection": "DEPART",
+                    "streetName": "service road"
+                  },
+                  {
+                    "distance": 7.16,
+                    "relativeDirection": "LEFT",
+                    "streetName": "남부순환로95길"
+                  },
+                  {
+                    "distance": 28.26,
+                    "relativeDirection": "RIGHT",
+                    "streetName": "road"
+                  },
+                  {
+                    "distance": 20.55,
+                    "relativeDirection": "RIGHT",
+                    "streetName": "sidewalk"
+                  },
+                  {
+                    "distance": 42.26,
+                    "relativeDirection": "CONTINUE",
+                    "streetName": "steps"
+                  },
+                  {
+                    "distance": 61.46,
+                    "relativeDirection": "CONTINUE",
+                    "streetName": "steps"
+                  },
+                  {
+                    "distance": 93.59,
+                    "relativeDirection": "CONTINUE",
+                    "streetName": "link"
+                  },
+                  {
+                    "distance": 59.18,
+                    "relativeDirection": "SLIGHTLY_LEFT",
+                    "streetName": "개봉로"
+                  },
+                  {
+                    "distance": 25.2,
+                    "relativeDirection": "CONTINUE",
+                    "streetName": "경서로"
+                  },
+                  {
+                    "distance": 172.46,
+                    "relativeDirection": "LEFT",
+                    "streetName": "way 1258900419 from 3"
+                  },
+                  {
+                    "distance": 68.49,
+                    "relativeDirection": "CONTINUE",
+                    "streetName": "경인로"
+                  }
+                ],
+                "legGeometry": {
+                  "length": 39,
+                  "points": "ubzcFu_heWEZADUR{@|GGn@LDJ?IL?^DF?@c@I?BA?A?cAIA?C?eAKa@EK?eBGe@GMIm@Ck@CMIWEUCJ|@BfC?T@\\?ZAnBC|@Mz@IZ"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "routingErrors": []
+    }
+  }
+}

@@ -1,0 +1,37 @@
+# OTP 2.9.0 GTFS GraphQL — 두 점 사이 도보만(dest-access-point). 마지막 도보 구간을 도착 출입구까지로 다시 묻는다.
+# 변수: origin/destination(PlanLabeledLocationInput, 좌표 또는 stopLocation), when(OffsetDateTime).
+# directOnly + direct [WALK] = 대중교통 없이 걷기 일정 하나. 구간 칸은 planConnection.graphql 의 도보 구간과 같은 이름이라
+# OtpPlanConnectionMapper 의 구간 변환을 그대로 쓴다.
+query WalkLeg(
+  $origin: PlanLabeledLocationInput!
+  $destination: PlanLabeledLocationInput!
+  $when: OffsetDateTime!
+) {
+  planConnection(
+    origin: $origin
+    destination: $destination
+    dateTime: { earliestDeparture: $when }
+    first: 1
+    modes: { directOnly: true, direct: [WALK] }
+  ) {
+    edges {
+      node {
+        duration
+        walkDistance
+        walkTime
+        legs {
+          mode
+          duration
+          distance
+          start { scheduledTime }
+          end { scheduledTime }
+          from { name lat lon stop { gtfsId } }
+          to { name lat lon stop { gtfsId } }
+          steps { distance relativeDirection streetName }
+          legGeometry { length points }
+        }
+      }
+    }
+    routingErrors { code description }
+  }
+}
