@@ -53,7 +53,7 @@ import java.util.function.Supplier;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
 public class RouteSearchService implements SearchRouteUseCase {
 
     private static final int TRAFFIC_TYPE_WALK = 3;
@@ -83,6 +83,24 @@ public class RouteSearchService implements SearchRouteUseCase {
     private final ExpressFilterPolicy expressFilterPolicy;
     // 검색 좌표 보정(search-point-snap). OTP 에 보낼 좌표만 바꾼다. 화면 좌표, 이름은 원래 요청 값.
     private final SearchPointSnapService pointSnap;
+    // 도착 출입구(dest-access-point). 검색이 끝난 뒤 마지막 도보 구간만 도로명주소 주출입구까지로 다시 묻는다.
+    private final DestinationAccessService destinationAccess;
+
+    /** 도착 출입구 없는 기존 테스트 조립용(꺼진 인스턴스). */
+    public RouteSearchService(OdSayApiPort odSayApiPort, TmapPedestrianPort tmapPort,
+                              WalkSegmentEnricher walkSegmentEnricher, TransferArrivalEnricher transferArrivalEnricher,
+                              RouteSearchMetrics metrics, RouteSearchDeadlineProperties deadlineProperties,
+                              RoutingProviderSelector providerSelector,
+                              LegacyRouteResponseMapper legacyRouteResponseMapper,
+                              DepartureTimeResolver departureTimeResolver, OtpConcurrencyGate otpConcurrencyGate,
+                              Clock clock, OtpRoutingProperties otpRoutingProperties,
+                              WalkCoordResolver walkCoordResolver, ExpressFilterPolicy expressFilterPolicy,
+                              SearchPointSnapService pointSnap) {
+        this(odSayApiPort, tmapPort, walkSegmentEnricher, transferArrivalEnricher, metrics, deadlineProperties,
+                providerSelector, legacyRouteResponseMapper, departureTimeResolver, otpConcurrencyGate, clock,
+                otpRoutingProperties, walkCoordResolver, expressFilterPolicy, pointSnap,
+                DestinationAccessService.disabled());
+    }
 
     @Override
     public RouteSearchResult search(RouteSearchRequest request) {
@@ -237,12 +255,17 @@ public class RouteSearchService implements SearchRouteUseCase {
         }
         // 도보 구간 이름·좌표는 ODSAY 분기와 같은 규칙으로 요청·인접 역에서 채운다(TMAP 없이, #468). OTP 도보 구간은
         // 정류장 목록이 없어 비어 나온다. 이 값이 검색 스냅샷에 실려 여정 단계의 첫·끝 걷기 이름이 된다.
+        // 도착 출입구(dest-access-point): 고른 후보의 마지막 도보 구간만 주출입구까지로 다시 묻는다. 끄면 그대로.
+        // 끝 좌표, 이름은 아래 fillWalkEndpoints 가 요청 값으로 채운다 — 화면 도착은 원래 장소, 경로선만 주출입구에서 끝난다.
+        DestinationAccessService.Applied access = destinationAccess.apply(selectCandidates((RoutingResult) outcome),
+                request, snap);
         RouteSearchResult mapped = walkCoordResolver.fillWalkEndpoints(
-                legacyRouteResponseMapper.toLegacy(selectCandidates((RoutingResult) outcome)),
+                legacyRouteResponseMapper.toLegacy(access.result()),
                 request.startX(), request.startY(), request.startName(),
                 request.endX(), request.endY(), request.endName());
         // 옮긴 점에 OTP 가 실제로 붙었는지 지표로만 본다(다시 묻지 않는다). 도보 polyline 은 OTP 가 붙인 점에서 시작한다.
-        pointSnap.recordVerification(snap, mapped);
+        // 주출입구로 바꾼 경로는 끝점이 옮긴 점이 아니므로 도착 쪽은 보지 않는다.
+        pointSnap.recordVerification(snap, mapped, access.anyReplaced());
         // 요청이 실시간을 요구하지 않았으면(알림용 STATIC 경로) 보강하지 않는다 — degradation 이 아니다.
         // 출발이 나중이면(내일 아침 등) 지금의 버스 도착은 그 여정과 무관하다 — 보강도, 운행종료 숨김(#400)도 하지 않는다.
         // 2026-11-16 운영: 00:29 에 "내일 08:30 출발"을 찾으니 지금 운행종료인 740 등 8개 경로가 사라졌다.

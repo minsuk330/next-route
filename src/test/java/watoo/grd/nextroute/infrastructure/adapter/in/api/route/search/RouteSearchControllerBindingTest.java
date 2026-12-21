@@ -75,4 +75,24 @@ class RouteSearchControllerBindingTest {
         assertThat(request.excludesExpress()).isFalse();
         assertThat(request.startX()).isEqualTo(127.0);
     }
+
+    @Test
+    @DisplayName("endAddress, endCategory 가 요청에 실린다(dest-access-point), 없으면 null")
+    void bindsDestinationAddressAndCategory() throws Exception {
+        RouteSearchRequest request = searchWith("&endName=경인중학교&endAddress=서울특별시 구로구 경인로 301"
+                + "&endCategory=교육,학문>중학교");
+
+        assertThat(request.endAddress()).isEqualTo("서울특별시 구로구 경인로 301");
+        assertThat(request.endCategory()).isEqualTo("교육,학문>중학교");
+        assertThat(request.endName()).isEqualTo("경인중학교");
+    }
+
+    @Test
+    @DisplayName("endAddress, endCategory 없으면 null(구버전 앱)")
+    void destinationAddressAbsentIsNull() throws Exception {
+        RouteSearchRequest request = searchWith("");
+
+        assertThat(request.endAddress()).isNull();
+        assertThat(request.endCategory()).isNull();
+    }
 }
