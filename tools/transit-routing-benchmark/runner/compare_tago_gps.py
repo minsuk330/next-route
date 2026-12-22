@@ -151,26 +151,37 @@ def stats(ds: list[float]) -> dict:
 WAYPOINT_HEADER = "# route_id\tafter_stop\tafter_ord\tk\tlat\tlon\tpasses"
 
 
-def write_waypoints(path: Path, wps: dict[str, list[dict]], low_cities: list[str]) -> dict:
-    """Waypoint TSV, routes of low-GPS cities left out."""
-    from gps_cells import city_of
-    lines, routes, skipped = [WAYPOINT_HEADER], 0, 0
+def write_waypoints(path: Path, wps: dict[str, list[dict]]) -> dict:
+    lines, routes = [WAYPOINT_HEADER], 0
     for rid in sorted(wps):
         if not wps[rid]:
-            continue
-        if city_of(rid) in low_cities:
-            skipped += 1
             continue
         routes += 1
         for w in wps[rid]:
             lines.append("\t".join(str(x) for x in (rid, w["after_stop"], w["after_ord"], w["k"], w["lat"], w["lon"], w["passes"])))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {"routes": routes, "rows": len(lines) - 1, "lowGpsSkipped": skipped}
+    return {"routes": routes, "rows": len(lines) - 1}
 
 
 def read_waypoint_routes(path: Path) -> list[str]:
     return sorted({l.split("\t")[0] for l in path.read_text(encoding="utf-8").splitlines()
                    if l.strip() and not l.startswith("#")})
+
+
+def read_stops(path: Path, wanted: set[str]) -> dict[str, dict[int, tuple[str, float, float]]]:
+    """route → {seq: (stop id, lat, lon)} from a regional_bus_route_stop dump (seq = GPS ord)."""
+    out: dict[str, dict] = defaultdict(dict)
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            c = line.rstrip("\n").split("\t")
+            if len(c) > 6 and c[0] in wanted and c[5] and c[6]:
+                out[c[0]][int(c[3])] = (c[2], float(c[5]), float(c[6]))
+    return out
+
+
+def to_fix(s: dict) -> bool:
+    """A deviation waypoints should fix (without --tago-stops there is no kind: every near one)."""
+    return not s["far"] and s.get("kind", "lineWrong") == "lineWrong"
 
 
 def unfixed(routes: list[str], res: dict, dev: dict, base: str, target: str) -> list[dict]:
@@ -180,38 +191,46 @@ def unfixed(routes: list[str], res: dict, dev: dict, base: str, target: str) -> 
         r = res.get(rid, {})
         if target not in r:
             out.append({"route": rid, "why": "not measured on " + target})
-        elif any(not s["far"] for s in dev[target].get(rid, [])):
-            n = sum(not s["far"] for s in dev[target][rid])
+        elif any(to_fix(s) for s in dev[target].get(rid, [])):
+            n = sum(to_fix(s) for s in dev[target][rid])
             out.append({"route": rid, "why": f"{n} deviation(s) left"})
         elif base in r and r[target]["p90"] > r[base]["p90"] + FIXED_P90_SLACK_M:
             out.append({"route": rid, "why": f"p90 {r[base]['p90']} -> {r[target]['p90']}"})
     return out
 
 
-def cell_report(lines: dict, rows: dict[str, list[dict]]) -> tuple[dict, list[str], dict]:
-    """--cells: route id → deviations, low-GPS cities, route id → waypoint rows."""
+def cell_report(lines: dict, rows: dict[str, list[dict]], stops: dict | None = None,
+                split: bool = False, grids: dict | None = None) -> tuple[dict, dict]:
+    """--cells: route id → deviations, route id → waypoint rows.
+
+    With ``stops`` each deviation gets a kind and reason (gps_cells.classify) and only
+    lineWrong ones get waypoints; with ``split`` those come from half of the vehicles."""
     import gps_cells as gc
-    dev, wps, measured = {}, {}, []
+    grids = grids_of(lines) if grids is None else grids
+    dev, wps = {}, {}
     for rid in sorted(rows):
         if rid not in lines:
             continue
-        measured.append(rid)
         traj = gc.trajectory_cells(rows[rid])
         line = gc.line_cells(lines[rid])
-        segs = gc.off_segments(traj, line)
+        segs = gc.off_spots(rows[rid], lambda q, g=grids[rid]: dist(g, xy(q["lat"], q["lon"])))
         if not segs:
             continue
         dev[rid], wps[rid] = [], []
         for seg in segs:
             off = gc.offset_m(seg, line)
             far = off > gc.FAR_M
-            w = [] if far else gc.pick_waypoints(seg, rows[rid], traj)
+            extra = {}
+            if stops is not None:
+                kind, why = gc.classify(seg, rows[rid], lines[rid], stops.get(rid, {}), off)
+                extra = {"kind": kind, "reason": why, "h3": sorted(seg)}
+            src = gc.halves(rows[rid])[0] if split else rows[rid]
+            w = [] if far or extra.get("kind", "lineWrong") != "lineWrong" else gc.pick_waypoints(seg, src, traj)
             wps[rid] += w
-            dev[rid].append({"cells": len(seg), "approxM": len(seg) * 66, "offsetM": round(off), "far": far,
+            dev[rid].append({**extra, "cells": len(seg), "approxM": len(seg) * 66, "offsetM": round(off), "far": far,
                              "afterStops": sorted({f"{x['after_stop']}@{x['after_ord']}" for x in w}),
                              "polygons": [gc.polygon(c) for c in sorted(seg)]})
-    near = {r for r, segs in dev.items() if any(not s["far"] for s in segs)}
-    return dev, gc.city_quality(measured, near), wps
+    return dev, wps
 
 
 def main() -> int:
@@ -226,15 +245,39 @@ def main() -> int:
     p.add_argument("--require-fixed", type=Path, metavar="WAYPOINTS_TSV",
                    help="with --cells and 2+ feeds: every route in this TSV must have no deviation on the last "
                         f"feed and p90 at most {FIXED_P90_SLACK_M:g} m above the first feed's, else exit 1")
+    p.add_argument("--allow-unfixed", type=Path, metavar="TSV",
+                   help="with --require-fixed: route_id<TAB>reason of routes known not to be fixed; reported, not failed")
+    p.add_argument("--tago-stops", type=Path, help="with --cells: regional_bus_route_stop dump → why each deviation "
+                   "is there (only lineWrong gets waypoints), impossible jumps dropped, which routes count as inspected")
+    p.add_argument("--split-vehicles", action="store_true", help="with --cells: waypoints from half of the vehicles; "
+                   "--require-fixed then also checks the other half against the last feed")
     a = p.parse_args()
+    if (a.tago_stops or a.split_vehicles) and not a.cells:
+        p.error("--tago-stops and --split-vehicles need --cells")
+    if a.split_vehicles and a.require_fixed and not a.tago_stops:
+        p.error("--split-vehicles with --require-fixed needs --tago-stops")
     if (a.deviations_geojson or a.waypoints_out or a.require_fixed) and not a.cells:
         p.error("--deviations-geojson, --waypoints-out and --require-fixed need --cells")
     rows, filt = load_gps_rows(a.gps)
+    stops, collected = None, len(rows)
+    if a.tago_stops:
+        import gps_cells as gc
+        stops = read_stops(a.tago_stops, set(rows))
+        before = sum(map(len, rows.values()))
+        rows = {k: gc.drop_jumps(v) for k, v in rows.items()}
+        filt["jump"] = before - sum(map(len, rows.values()))
+        no_gps: dict[str, int] = Counter()
+        for k, v in rows.items():
+            rows[k], why = gc.in_service(v, stops.get(k, {}))
+            filt.update(why)
+            if 2 * why["stopCoordinate"] >= len(v) > 0:       # the operator sends stop coordinates, not GPS
+                no_gps[gc.city_of(k)] += 1
+        seen = {k: gc.seen_gaps(v, stops.get(k, {})) for k, v in rows.items()}
     rows = {k: v for k, v in rows.items() if len(v) >= MIN_POINTS}
     gps = {k: [xy(r["lat"], r["lon"]) for r in v] for k, v in rows.items()}
     res: dict[str, dict] = defaultdict(dict)
     tags = [s.split("=", 1)[0] for s in a.feed]
-    dev, low, wps = {}, {}, {}
+    dev, wps = {}, {}
     for spec in a.feed:
         tag, path = spec.split("=", 1)
         lines = load_lines(Path(path), set(gps))
@@ -243,21 +286,35 @@ def main() -> int:
             if rid in grids:
                 res[rid][tag] = stats([dist(grids[rid], q) for q in pts])
         if a.cells:
-            dev[tag], low[tag], wps[tag] = cell_report(lines, rows)
+            dev[tag], wps[tag] = cell_report(lines, rows, stops, a.split_vehicles, grids)
     bad = {t: sorted(r for r, v in res.items() if t in v and v[t]["p90"] > BAD_P90_M) for t in tags}
     out = {"filter": filt, "badP90": bad, "routes": res}
     summary = {"routes": len(res), "filter": filt, "badP90Count": {t: len(v) for t, v in bad.items()}}
     if a.cells:
-        out["deviations"], out["lowGpsCities"] = dev, low
+        out["deviations"] = dev
         # deviation = any off-line run; fixable = at least one within FAR_M (waypoints re-match those)
         summary["deviationRoutes"] = {t: len(v) for t, v in dev.items()}
         summary["fixableRoutes"] = {t: sum(any(not s["far"] for s in segs) for segs in v.values())
                                     for t, v in dev.items()}
-        summary["lowGpsCities"] = low
+        if stops is not None:
+            # inspected: a route with a line here whose long gaps were mostly driven, not just polled
+            insp = sorted(k for k, (n, m) in seen.items() if k in res and m and n >= gc.GAP_SEEN_SHARE * m)
+            out["seenGaps"], out["inspected"] = seen, insp
+            summary["collectedRoutes"], summary["inspectedRoutes"] = collected, len(insp)
+            summary["routesWithoutGps"] = dict(sorted(no_gps.items()))
+            kinds = {}
+            for t, v in dev.items():
+                by: dict[str, set] = defaultdict(set)
+                for rid, segs in v.items():
+                    for s in segs:
+                        by[s["kind"]].add(rid)
+                kinds[t] = {k: len(r) for k, r in sorted(by.items())}
+            summary["routesByKind"] = kinds
     a.report.write_text(json.dumps(out, ensure_ascii=False, indent=1))
     if a.deviations_geojson:
         t0 = tags[0]
-        feats = [{"type": "Feature", "properties": {"route_id": rid, "feed": t0, "cells": s["cells"]},
+        feats = [{"type": "Feature", "properties": {"route_id": rid, "feed": t0, "cells": s["cells"],
+                                                     **{k: s[k] for k in ("kind", "reason") if k in s}},
                   "geometry": {"type": "MultiPolygon",
                                "coordinates": [[[[b, a2] for a2, b in pg + pg[:1]]] for pg in s["polygons"]]}}
                  for rid, segs in dev[t0].items() for s in segs]
@@ -266,13 +323,26 @@ def main() -> int:
         t = a.waypoint_feed or tags[0]
         if t not in tags:
             p.error(f"--waypoint-feed {t}: no such --feed tag")
-        n = write_waypoints(a.waypoints_out, wps[t], low[t])
+        n = write_waypoints(a.waypoints_out, wps[t])
         summary["waypoints"] = n
     rc = 0
     if a.require_fixed:
         failed = unfixed(read_waypoint_routes(a.require_fixed), res, dev, tags[0], tags[-1])
-        summary["requireFixed"] = {"routes": len(read_waypoint_routes(a.require_fixed)), "failed": failed}
-        rc = 1 if failed else 0
+        if a.split_vehicles:
+            held = {}
+            for rid in read_waypoint_routes(a.require_fixed):
+                cells = {c for s in dev[tags[0]].get(rid, []) if to_fix(s) for c in s["h3"]}
+                if cells and rid in grids:      # grids: the last feed's
+                    held[rid] = gc.held_out(gc.halves(rows[rid])[1], cells,
+                                            lambda q, g=grids[rid]: dist(g, xy(q["lat"], q["lon"])))
+            failed += [{"route": r, "why": f"held-out buses off the new line ({h['near']}/{h['n']} near)"}
+                       for r, h in held.items() if h["ok"] is False]
+            summary["heldOut"] = held
+        known = read_waypoint_routes(a.allow_unfixed) if a.allow_unfixed else []
+        summary["requireFixed"] = {"routes": len(read_waypoint_routes(a.require_fixed)),
+                                   "failed": [f for f in failed if f["route"] not in known],
+                                   "allowed": [f for f in failed if f["route"] in known]}
+        rc = 1 if summary["requireFixed"]["failed"] else 0
     print(json.dumps(summary, ensure_ascii=False))
     return rc
 

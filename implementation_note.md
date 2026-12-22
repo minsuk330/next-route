@@ -7557,3 +7557,331 @@ VPS 컨테이너 키로 실호출. 표본 107행(12개 역: 강남·신도림·�
 - 합격 11: 서울시청 앞(37.5663,126.9779) → 경인중, 서현초, 신도림중, 온곡중, 잠실중 5 OD, OD 마다 데우기 1 + 5회. 끔 p95 4,149ms(p50 3,339), 켬 p95 4,328ms(p50 3,805) → 차 +179ms, 기준 넘음(위 미결: 터널 왕복). 켬 지표 REPLACED 31, KEPT_SHORTER 1, ERROR 0, TIMEOUT 0
 - 앱(nextroute-mobile-destaccess 6e86931): `npm run test:destination-access` 4 통과, `npm run test:same-destination-search` 7 통과, `npm run typecheck` exit 0, 바꾼 파일 eslint exit 0 (node v22.22.2, node_modules 는 nextroute-mobile 것을 심볼릭 링크)
 
+## 2026-12-21 tago-line-deviation 조사 (브랜치 feat/tago-line-deviation, 코드 변경 없음)
+### 확정
+- 사용자 결정: 서울, 경기는 하지 않고 지방만
+- 12-21 00:48 운영에서 TAGO 위치 수집은 돌고 있지 않음(마지막 12-15 10:00~12:02, 다음 cron 12-22 10:00)
+- 대상 1,594 = 도시 노선 중 TAGO 표에 있고 평일(12-22) 12회 이상, 700m 이상 구간 있음. chungju 피드(80dd4fdf)와 12-15 stations-all 기준
+### 함정
+- 12-15 cron 은 2시간에 3,243호출(호출당 약 2.2초, 예상 8,300) ← 낮 응답이 느림. 00:48 시험은 응답 p50 0.38초, 연결 재사용 0.20초 / 가드: 일 한도가 아니라 순차 속도로 예산을 잡을 것
+- 같은 cron 오류 233 중 230 이 AttributeError, 본문을 안 남겨 원인 미확인
+- 2분 간격으로 솎으면 H3 규칙이 부산 122 를 놓침(12-13 자료 재생). 1분 3시간이어도 창원 제외 68노선 중 긴 구간 80% 이상을 2회 이상 본 노선은 39
+- 단계 2m(광주 등)은 경유점을 받지 않고 2l 은 그 노선의 waypoints 행을 뺌 → 지금은 광주 이탈을 고칠 수 없음
+### 검증
+- 12-18 05~23시 서울 30노선 85만 점을 공식 선에 H3 규칙으로 비교: 이탈 0(가짜 이탈이 없는지 확인용 1회, 서울은 범위 밖)
+- 점 거리 1차 규칙(60m, 3점, 2회, 폭 200m)은 5분 간격에서 시작 시점 5가지 모두 122 를 잡음, 창원 제외 의심 3/68
+- 하루 수집 가능성(12-13 자료 솎기, 창원 제외): 노선당 177회면 H3 규칙이 점 잇기 없이도 122 를 잡음, 88회면 0/2, 44회면 0/4. 다른 노선 오탐 0
+### 확정 (12-21 01:00 사용자)
+- 2단계 훑기 폐기. 12-22 하루만 수집(최대 45만 호출), 대상 1,594노선, 그 뒤 shapes 와 H3 비교
+- ~~대상 1,594~~ select_gps_targets.py 로 다시 세면 1,591(거리 식 차이). 이 값을 씀
+- 호출은 고른 간격(--rate), 동시 최대 3개(사용자 지시 12-21). VPS 는 cron 이 쓰는 tago-watch 폴더를 건드리지 않고 /root/apps/nextroute/tools/tago-gps-day 에 따로 올림
+### 배포 (12-21, VPS 수집 도구만)
+- systemd 타이머 tago-rate-test 12-21 10:05 KST 1회: 초당 1, 2, 4회 5분씩. 취소 = systemctl stop tago-rate-test.timer
+### 검증 (7b3425e4 + 미커밋)
+- h3 venv `python -m unittest discover -s runner -p 'test_*.py'` 281개, 실패 2(SubwayTable, 기존 무관). 새 test_gps_day 6 OK
+
+### 확정 (H3 비교 코드, 12-21 01:11, 미커밋)
+- 검사한 노선 집계에서 종점 쪽 두 정류장 구간은 뺌(load_gps_rows 가 그 GPS 를 버리므로 절대 채워지지 않음). 이 기준으로 12-13 자료는 창원 제외 68 중 46(전에 적은 39 는 빼기 전 값), 전체 83 중 61
+- GPS ord, node 와 regional_bus_route_stop 의 seq, stop_id 는 12-13 자료 99.5% 일치. 어긋난 CJB270026600, CJB270026800 은 ord 가 1 밀림(목록 바뀜)
+### 검증
+- 12-13 GPS 재생(옛 선 = tagofix): lineWrong 122 하나, 창원 3 은 badGps(3.7~4.5km). 고친 chungju 피드: --require-fixed 통과, 122 나머지 차량 점 4/4 가 새 선 60m 안
+- diff_feed_shapes.py 실피드 자기 비교: ok, 91초, 메모리 136MB. merge_tago_waypoints.py 실제 config 로 확인(광주 노선은 routes.tsv 에 안 들어가고 2m 거름에 남음)
+- 전체 테스트 288, 실패 2(SubwayTable, 기존 무관). build_otp_graph.sh 는 bash -n 과 awk 조각만 확인, 전체 리허설 안 함
+
+### 함정 (부산 122 원인 정정, 2026-12-21 01:26)
+- ~~정류장 사이가 멀어 pfaedle 이 최단 길(동쪽)을 고름~~ 틀림. 고치기 전 선은 중곡에서 에코델타까지 2,097m 직선 하나(점 2개)로, 동쪽 길을 따른 것이 아님 ← 빌드에 쓰는 OSM(260929)에서 버스가 다니는 에코대로(way 879496575, 1187300291)가 highway=construction 이라 pfaedle 이 쓸 길이 없음
+- 경유점으로 고친 선도 도로를 따르지 않고 경유점끼리 잇는 직선(323~808m). H3 한 칸 여유와 p90 8.6m 로는 안 보임. 지도에서 블록을 대각선으로 가로지르는 곳이 남음
+- 도로를 따르게 하려면 osm-patches.osc 로 에코대로를 개통 처리하고 다시 맞춰야 함(미실행)
+- 대상 1,591노선 중 800m 이상 직선 구간이 있는 노선 221, 1,500m 이상 22. 실제로 곧은 길인지, 도로가 빠진 것인지는 미확인
+### 좌표
+- 지도 다시 만든 것: ~/.local/share/nextroute-h3-map/gps-cell-deviation.html (네이버 client id 가 들어 있어 커밋 금지, localhost:8766 으로 열어야 함)
+
+### 확정 (GPS 거리와 H3 의 역할, 2026-12-21)
+- 122 가 p90 에 안 보인 이유: 12-13 GPS 354점 중 선에서 50m 넘는 점이 24개(6.8%)라 상위 10% 선인 p90 에 안 걸림(13.3m). p99 는 238m. H3 가 GPS 보다 정밀한 것이 아니라(셀 변 66m) 이탈 점이 어디에 이어져 있는지를 묶어 보는 것
+- 오송역(청주 502, 대전 B1)은 122 와 다른 문제: pfaedle 이 정류장을 100m 안 고가에 붙임(osm_max_snap_distance 100, non_station_penalty 0.4). 실험에서만 고쳤고 runner 에 그 설정 변경 없음
+- 복구: ~/.local/share/nextroute-h3-map/osong-explain.html (세션 00b7c3f2 기록의 Write 본문 그대로)
+
+### 확정 (GPS 없이 하는 두 검사, 대상 1,591노선, 2026-12-21)
+- 긴 직선(500m 이상) 877곳 중 823곳은 OSM 에 그 자리 차도가 있음(실제로 곧은 길). 도로가 없는 곳 51곳, 52노선. 그중 공사 중 도로가 근처(500m)인 곳 22곳, 14노선. 길이만으로는 못 가림(1,500m 이상 21곳 중 19곳이 진짜 도로)
+- 122 는 경유점으로 고친 피드에서도 도로 없는 직선이 남음. 같은 에코델타 공사 구역에서 강서구8, 강서구15 도 걸림
+- 정류장이 선에서 50m 넘는 곳 349곳. 30m 안에 일반 도로가 따로 있는 곳 251곳 307노선(오송역 유형 후보), 서비스 도로만 84곳 202노선(차고지, 환승센터), 도로 없음 14곳 29노선
+- 판정 기준: 직선은 50m 마다 20m 안, 방향 차 15도 안 차도가 절반 미만이면 "도로 없음". 정류장 거리는 순서를 안 보고 선 전체에서 가장 가까운 거리. 지도로 하나씩 확인한 것은 아님
+### 좌표
+- 목록 docs/plan/tago-line-deviation/line-checks-20261221.tsv, 스크립트 ~/.local/share/nextroute-h3-map/scripts/ (아직 runner 에 안 넣음)
+
+### 미결 (부산 122 공사 중 도로 개통 시험, 2026-12-21 02:22, pfaedle 은 아직 못 돌림)
+- Docker Desktop 엔진 무응답(com.docker.virtualization 프로세스 없음, docker version 도 멈춤) ← 앱이 내가 띄운 것이 아니라 재시작하지 않음. 준비물과 run.sh: ~/.local/share/nextroute-h3-map/eco122/ (OSM 3종 × 입력 2종)
+- 에코대로(879496575, 1187300291)만 열면 앞뒤 도로와 안 이어짐. 12-13 GPS 가 지난 공사 중 way 5개를 같이 열어야 이어짐: 위 2개 + 에코델타1로 1016039684, 에코델타7로 1332434824, 에코델타4로 1332434839
+- 내 최단 경로 계산(pfaedle 아님, 중곡~에코델타 왕복 2구간, GPS 31점):
+  - 5개 개통 + 정류장만: 최단 길이 에코델타1로(동쪽)라 GPS 50m 초과 20점, H3 이탈 8셀
+  - 5개 개통 + GPS 경유점: p50 2.1m, p90 5.6m, 최대 7.1m, H3 이탈 0
+  - 에코대로만 + 경유점: 50m 초과 11점(끊긴 곳이 남음)
+- 뜻: OSM 개통만으로는 안 되고 경유점도 필요. 둘 다 있어야 도로를 따라 실제 길로 감
+
+### 검증 (부산 122 도로 개통 시험, pfaedle 실제 실행, 2026-12-21 02:23, 기준 커밋 7b3425e4 + 미커밋)
+- Docker Desktop 재시작(사용자 지시) 뒤 OSM 3종 × 입력 2종 모두 exit 0. 12-13 GPS 354점, 구간(중곡~에코델타) 38점
+- 지금 OSM: 정류장만 p90 13.3 / 50m 초과 24점 / 도로 밖 3,226m / H3 8셀. 경유점 p90 8.6 / 13점 / 도로 밖 2,406m / H3 0
+- 에코대로 2개만 개통: 정류장만은 지금과 같음. 경유점은 전체 68.0km 로 돌아가고 50m 초과 13점
+- 공사 중 way 5개 개통: 정류장만 p90 8.4 / 20점 / 도로 밖 0 / H3 8셀(에코델타1로를 탐). 경유점 p90 6.0, 최대 10m / 0점 / 도로 밖 0 / H3 0
+- 경유점에서 30m 넘게 떨어진 구간 GPS 24점도 최대 10.2m
+- 원인 확정: 도로가 공사 중이라 직선 + 열어도 최단 길이 달라 경유점 필요. 둘 다 고쳐야 함
+### 함정
+- H3 이탈 0 은 고쳐졌다는 뜻이 아님(지금 OSM + 경유점이 0 인데 50m 초과 13점, 도로 밖 2.4km) / 가드: 고친 뒤 확인에 "50m 초과 점"과 "도로 밖 길이"를 더해야 함(미구현)
+- p90 은 20점이 틀린 선에도 8.4m
+### 미결
+- osm-patches.osc 에 way 5개 넣기. apply_osm_patches.sh 는 create(새 way) 기준이라 기존 way 태그 수정(modify)이 되는지 미확인. OTP 거리망과 같은 파일이라 도보, 승용 경로에도 영향 가능
+### 좌표
+- 비교 지도 ~/.local/share/nextroute-h3-map/busan122-compare.html, 실행물 같은 폴더 eco122/
+
+### 확정 (H3 없이 거리 규칙으로 되는지, 12-13 GPS 82노선, 2026-12-21)
+- 스크립트 ~/.local/share/nextroute-h3-map/scripts/noh3.py. 노선 하나짜리 정답(122)으로 잰 것이라 일반화 근거는 약함
+```
+row keys ['t', 'rid', 'v', 'lat', 'lon', 'ord', 'node']
+p90 | 122 원래 False | 122 개통만 False | 122 둘다(정상) False | 다른 노선 9 창원 9 그외 []
+p95 | 122 원래 True | 122 개통만 True | 122 둘다(정상) False | 다른 노선 16 창원 13 그외 ['BSB 100-1', 'BSB 110', 'CJB 731']
+p99 | 122 원래 True | 122 개통만 True | 122 둘다(정상) False | 다른 노선 28 창원 14 그외 ['BSB 사상구6', 'BSB 100', 'BSB 100-1', 'BSB 2000', 'BSB 110', 'BSB 38', 'DGB 724', 'CJB 509', 'CJB 109', 'CJB 503', 'CJB 831', 'CJB 20-1', 'CJB 115', 'CJB 731']
+any20pts | 122 원래 True | 122 개통만 True | 122 둘다(정상) False | 다른 노선 17 창원 13 그외 ['BSB 100-1', 'BSB 110', 'DGB 724', 'CJB 509']
+p90per1km | 122 원래 True | 122 개통만 True | 122 둘다(정상) False | 다른 노선 30 창원 14 그외 ['BSB 사상구6', 'BSB 100', 'BSB 124', 'BSB 100-1', 'BSB 110', 'BSB 38', 'DGB 726', 'DGB 724', 'DJB 707', 'DJB 66', 'CJB 509', 'CJB 109', 'CJB 503', 'CJB 20-1', 'CJB 115', 'CJB 731']
+cluster300m | 122 원래 True | 122 개통만 True | 122 둘다(정상) False | 다른 노선 18 창원 13 그외 ['BSB 51', 'BSB 100-1', 'BSB 110', 'CJB 109', 'CJB 503']
+cluster300m+5places | 122 원래 True | 122 개통만 True | 122 둘다(정상) False | 다른 노선 14 창원 11 그외 ['BSB 100-1', 'BSB 110', 'CJB 503']
+same-rule-by-distance>50m | 122 원래 False | 122 개통만 False | 122 둘다(정상) False | 다른 노선 1 창원 1 그외 []
+same-rule-by-distance>100m | 122 원래 False | 122 개통만 False | 122 둘다(정상) False | 다른 노선 1 창원 1 그외 []
+same-rule-by-distance>130m | 122 원래 False | 122 개통만 False | 122 둘다(정상) False | 다른 노선 0 창원 0 그외 []
+same-rule-square-grid | 122 원래 False | 122 개통만 False | 122 둘다(정상) False | 다른 노선 0 창원 0 그외 []
+H3 | 122 원래 True | 122 개통만 True | 122 둘다(정상) False | 다른 노선 3 창원 3 그외 []
+routes 82
+```
+- 기준값 바꿔 보기(noh3sweep.py):
+```
+row keys ['t', 'rid', 'v', 'lat', 'lon', 'ord', 'node']
+settings 81 catch122 54 catch122 and no false outside Changwon 33 also Changwon<=3 17
+(True, 0, 1, (50, 75, 350, 5))
+(True, 0, 1, (100, 75, 350, 5))
+(True, 0, 1, (130, 75, 350, 5))
+(True, 0, 2, (50, 75, 350, 4))
+(True, 0, 2, (100, 75, 350, 4))
+(True, 0, 2, (100, 75, 450, 5))
+(True, 0, 2, (130, 75, 350, 4))
+(True, 0, 2, (130, 75, 450, 5))
+(True, 0, 3, (50, 110, 350, 4))
+(True, 0, 3, (50, 110, 350, 5))
+(True, 0, 3, (100, 110, 350, 4))
+(True, 0, 3, (100, 110, 350, 5))
+(True, 0, 3, (100, 110, 450, 5))
+(True, 0, 3, (130, 75, 450, 4))
+(True, 0, 3, (130, 110, 350, 4))
+H3 res 9 pass 1 cells 3 | 122 False False fixed False | 그외 0 창원 13
+H3 res 9 pass 1 cells 4 | 122 False False fixed False | 그외 0 창원 13
+H3 res 9 pass 1 cells 5 | 122 False False fixed False | 그외 0 창원 13
+H3 res 9 pass 1 cells 6 | 122 False False fixed False | 그외 0 창원 13
+H3 res 9 pass 1 cells 8 | 122 False False fixed False | 그외 0 창원 10
+H3 res 9 pass 2 cells 3 | 122 False False fixed False | 그외 0 창원 7
+H3 res 9 pass 2 cells 4 | 122 False False fixed False | 그외 0 창원 7
+H3 res 9 pass 2 cells 5 | 122 False False fixed False | 그외 0 창원 6
+H3 res 9 pass 2 cells 6 | 122 False False fixed False | 그외 0 창원 6
+H3 res 9 pass 2 cells 8 | 122 False False fixed False | 그외 0 창원 6
+H3 res 9 pass 3 cells 3 | 122 False False fixed False | 그외 0 창원 4
+H3 res 9 pass 3 cells 4 | 122 False False fixed False | 그외 0 창원 1
+H3 res 9 pass 3 cells 5 | 122 False False fixed False | 그외 0 창원 1
+H3 res 9 pass 3 cells 6 | 122 False False fixed False | 그외 0 창원 0
+H3 res 9 pass 3 cells 8 | 122 False False fixed False | 그외 0 창원 0
+H3 res 10 pass 1 cells 3 | 122 True True fixed False | 그외 3 창원 12
+H3 res 10 pass 1 cells 4 | 122 True True fixed False | 그외 3 창원 12
+H3 res 10 pass 1 cells 5 | 122 True True fixed False | 그외 1 창원 12
+H3 res 10 pass 1 cells 6 | 122 True True fixed False | 그외 0 창원 12
+H3 res 10 pass 1 cells 8 | 122 True True fixed False | 그외 0 창원 9
+H3 res 10 pass 2 cells 3 | 122 True True fixed False | 그외 2 창원 6
+H3 res 10 pass 2 cells 4 | 122 True True fixed False | 그외 0 창원 4
+H3 res 10 pass 2 cells 5 | 122 True True fixed False | 그외 0 창원 3
+H3 res 10 pass 2 cells 6 | 122 True True fixed False | 그외 0 창원 1
+H3 res 10 pass 2 cells 8 | 122 True True fixed False | 그외 0 창원 0
+H3 res 10 pass 3 cells 3 | 122 False False fixed False | 그외 1 창원 2
+H3 res 10 pass 3 cells 4 | 122 False False fixed False | 그외 0 창원 1
+H3 res 10 pass 3 cells 5 | 122 False False fixed False | 그외 0 창원 1
+H3 res 10 pass 3 cells 6 | 122 False False fixed False | 그외 0 창원 0
+H3 res 10 pass 3 cells 8 | 122 False False fixed False | 그외 0 창원 0
+H3 res 11 pass 1 cells 3 | 122 True True fixed False | 그외 30 창원 15
+H3 res 11 pass 1 cells 4 | 122 True False fixed False | 그외 18 창원 14
+H3 res 11 pass 1 cells 5 | 122 False False fixed False | 그외 14 창원 14
+H3 res 11 pass 1 cells 6 | 122 False False fixed False | 그외 9 창원 13
+H3 res 11 pass 1 cells 8 | 122 False False fixed False | 그외 5 창원 11
+H3 res 11 pass 2 cells 3 | 122 False False fixed False | 그외 17 창원 10
+H3 res 11 pass 2 cells 4 | 122 False False fixed False | 그외 9 창원 7
+H3 res 11 pass 2 cells 5 | 122 False False fixed False | 그외 7 창원 4
+H3 res 11 pass 2 cells 6 | 122 False False fixed False | 그외 4 창원 3
+H3 res 11 pass 2 cells 8 | 122 False False fixed False | 그외 1 창원 3
+H3 res 11 pass 3 cells 3 | 122 False False fixed False | 그외 10 창원 4
+H3 res 11 pass 3 cells 4 | 122 False False fixed False | 그외 5 창원 3
+H3 res 11 pass 3 cells 5 | 122 False False fixed False | 그외 3 창원 3
+H3 res 11 pass 3 cells 6 | 122 False False fixed False | 그외 1 창원 2
+H3 res 11 pass 3 cells 8 | 122 False False fixed False | 그외 1 창원 1
+```
+
+### 확정 (걸린 노선이 정말 틀렸는지 지도 확인, 12-13 GPS, 2026-12-21 02:30)
+- ~~H3 는 122 만 잡고 가짜 0, p99 등은 14노선을 잘못 잡음~~ 틀림. 확인 안 하고 122 만 정답으로 가정했음. p99 에 걸린 창원 밖 14노선 중 11개가 실제 오류: 부산 100, 100-1, 110, 38, 사상구6, 청주 109, 503, 509, 831, 115, 731. 나머지 = 부산 2000(좌표 30.0/125.0 쓰레기 값 3점), 대구 724(판단 보류), 청주 20-1(점이 적어 미확인)
+- 즉 H3 와 거리 묶기(5셀/5곳 이상)가 이 11개를 놓친 것. 원인: 점이 1분 간격이라 같은 자리에 몰려 서로 다른 셀이 5개가 안 됨
+- 예: 110 온샘초 쪽 길을 안 지나고 동쪽 길로 그림(11대 19회), 100-1 신해운대역을 안 들름(12대), 100·100-1·110 장전역 북쪽 고리, 109 내수읍 안길 대신 큰길(선에서 300m 넘음), 503 오송 파라곤 일대, 509 오송역 광장(11대 17회)과 용암동, 831 복대국민체육센터
+- 작거나 애매: 124(종점 회차 76m), 183(60m). 51 은 2대 4점이 흩어진 GPS 오차로 보임
+- ~~509 는 서 있던 버스~~ 틀림. 11대가 17회 지나감, 6분 이상 머문 점 0
+- ~~창원 GPS 품질 나쁨~~ 지도로 보니(100, 5000) 점이 도로를 따라 덕동 공영차고지까지 이어지고 ord 가 종점 근처 값에 멈춤 → 운행 끝난 버스의 차고지 이동으로 보임. 노선 오류 아님. 창원 나머지 노선은 좌표와 ord 로만 봄
+- 대구 724, 726 은 위치의 93%(1105/1190, 1221/1318)가 정류장 좌표 그대로 → 실제 GPS 아님. ~~북부정류장, 영남일보앞을 GPS 로 확인~~ 취소(정류장이 선에서 60m 떨어져 있다는 뜻일 뿐)
+### 미결
+- 새 판정 규칙: 선에서 50m 초과 + 여러 차량이 같은 자리 반복. 빼기 = ord 가 멈춘 차고지 이동, 정류장 좌표 그대로인 위치, 30.0/125.0. "5셀 이상" 조건은 없애야 함
+- 합격 기준의 "12-13 재생에서 122 만" 은 틀린 기준이라 고쳐야 함
+### 좌표
+- 지도 ~/.local/share/nextroute-h3-map/offline-gps.html
+
+### 확정 (새 판정 규칙, 2026-12-21)
+- 사용자 승인으로 교체. 규칙은 PLAN "정정 3". gps_cells.off_spots, in_service 추가, off_segments 와 city_quality 삭제
+- 정답은 규칙을 짜기 전에 지점 단위로 고정: docs/plan/tago-line-deviation/gps-truth-1213.tsv (166곳 = 틀림 33, 작음 3, 보류 6, 정상 124. 지도로 직접 본 곳 63, 정상 103곳은 순번과 위치로만 판정)
+- 노선 단위 정답은 쓸 수 없음: 창원 100 처럼 진짜 오류(창원대 정문)와 차고지 이동이 한 노선에 섞임
+- ~~창원의 벗어난 점은 노선 오류가 아님~~ 일부 틀림. 창원 110(터미널삼거리, 사화롯데캐슬, 파티마병원, 마산대 종점, 창원대 정문), 100, 101, 122(창원대 정문)는 실제 오류. 옛 city_quality 규칙이 창원을 통째로 빼서 안 보였음
+- stopsChanged 로 나온 곳(부산 100-1 신해운대역, 110 온샘초, 청주 503, 창원 110)은 피드의 정류장 목록이 옛것(가장 가까운 피드 정류장이 245~405m). 경유점이 아니라 정류장 갱신으로 고쳐야 함
+- 대구 위치는 실제 GPS 가 아님: 12-13 10,658/10,658, 12-15 401/401 이 정류장 좌표 그대로. 이 검사 불가. 12-22 대상 1,591 중 대구 117노선
+### 함정
+- 잘못 잡은 4곳은 전부 창원의 종점 대기, 차고지 이동(106, 107, 109 두 곳). 종점 도착 직후라 순번이 멈춘 시간이 짧음
+- 놓친 2곳: 청주 115 충북보건과학대(종점 대기로 빠짐), 창원 101 창원대 정문(운행 2회뿐)
+- 원인 분류 틀림 1곳: 창원 100 창원대 정문이 branch
+- 운행을 시계 30분 칸으로 나누면 경계에서 같은 버스가 둘로 세어짐 → classify 는 시간 차 30분으로 비교
+- 운행 기준을 2회로 낮추면 32곳을 잡지만 잘못 잡음이 6곳 + 목록 밖 4곳으로 늘어 3회로 둠
+### 검증
+- 정답 시험(passes 3, 필터 켬): wrong 31/33, small 3/3, undecided 3/6, notWrong 4/124. 필터를 끄면 notWrong 97/124
+- 부산, 청주의 틀린 12노선은 전부 걸림(옛 규칙은 122 하나)
+- 독립 자료(12-15 cron, 15노선 측정): 2노선 3곳. 창원 156 창원대 정문, 창원중앙역 회차(작음), 울산 523 울산역(#690 에서 종점이 짧다고 이미 확인된 노선). 놓친 것이 있는지는 정답이 없어 모름
+- python -m unittest discover runner: h3 venv 290개 중 실패 2, 시스템 python 290개 중 실패 2, 건너뜀 14. 실패 2는 SubwayTable(기존 무관). 커밋 안 함, 바탕 7b3425e4
+- 122 선 4종을 새 규칙으로: 정류장만 2곳, 경유점만(지금 운영과 같은 방법) 3곳, 도로 5개 개통만 1곳, 개통+경유점 0곳
+### 미결
+- 🔴 지금 저장소의 122 경유점은 새 규칙으로는 "안 고쳐짐"이라, 이 브랜치로 그래프를 다시 빌드하면 2l 의 --require-fixed 에서 멈출 것으로 보임(실제 빌드는 안 해 봄). 도로 5개 개통을 osm-patches.osc 에 넣어야 풀림
+- 대구 117노선을 12-22 대상에서 뺄지 사용자 결정 대기
+
+### 검증 (TAGO 호출 속도 시험, 2026-12-21 10:05~10:20 KST, VPS)
+- 동시 3개, 5분씩. rate=1: 257회, 0.85회/초, 오류 28(10.9%), 429 0, 지연 p50 2.34s p90 5.2s. rate=2: 312회, 1.02회/초, 오류 33(10.6%), 429 0, p50 2.33 p90 5.19. rate=4: 380회, 1.25회/초, 오류 45(11.8%), 429 0, p50 1.89 p90 5.19
+- 오류는 1건(TimeoutError)만 빼고 전부 HTTP 200 + resultCode 99 "가용한 세션이 존재하지 않습니다. (30/30)". 본문 body 가 "" 라 parse 에서 AttributeError 로 기록됨. 여러 도시에 고르게 퍼짐, 속도와 무관하게 10~12%
+- 같은 시간대 api, worker, worker2 로그에 TAGO 429, 세션 오류 0(전날 같은 시각도 0)
+### 확정 (12-22 수집 예약)
+- 🔴 실제 속도는 동시 3개 x 지연 약 2초에 묶여 최대 약 1.25회/초. 19시간이면 약 8.5만 회라 45만 한도와 1,591노선은 못 채움. 노선 수 = 1.25 x 68400 / 180 = 475 (노선당 약 6.3분마다 1회)
+- targets.tsv 우선순위 상위 475개 → VPS tools/tago-gps-day/targets-20261222.tsv (대구 49개 포함, 사용자 결정 대기. 빼려면 05:00 전에 이 파일만 바꾸면 됨)
+- systemd-run 타이머 tago-gps-day-20261222 → 2026-12-22 05:00 KST, run RATE=4 UNTIL=2026-12-23T00:00 MAX=450000, 출력 /srv/nextroute/tago-watch/day-20261222/. 기존 프로세스, 타이머 없음 확인. 화요일 10:00 cron(tago_route_watch) 은 lock 에 걸려 건너뜀
+- 일시 타이머라 VPS 재부팅 시 사라짐
+### 미결
+- resultCode 99 세션 부족을 AttributeError 대신 이름 있는 오류로 남기고 재시도할지(지금은 그 호출만 버림)
+- 사용자 결정(12-21 12:04): 12-22 대상에서 대구 제외. targets-20261222.tsv = 대구 뺀 우선순위 상위 475 (부산 86, 울산 68, 광주 60, 대전 49, 창원 38, 세종 33, 청주 21 등). 대구 포함 원본은 targets-20261222-with-dgb.tsv 로 보관
+
+### 확정 (12-21 당일 전 노선 수집으로 변경, 사용자 지시 12:08)
+- 목표 = 오늘 안에 대구 뺀 1,474노선 전부. 속도(약 1.25회/초)가 묶여 있어 하루 종일 3분 간격은 불가 → 2시간씩 6조로 나눔(우선순위 순, 조당 245~246노선, 노선당 약 3.3분 간격, 약 36회)
+- s1 12:08~14:09(바로 시작), s2 14:10~16:07, s3 16:08~18:05, s4 18:06~20:03, s5 20:04~22:01, s6 22:02~24:00. 유닛 tago-gps-day-20261221-sN, 목록 VPS tools/tago-gps-day/targets-20261221-sN.tsv, 출력 /srv/nextroute/tago-watch/day-20261221-sN/. 조 사이 1분 틈(lock 충돌 방지)
+- 12:05 에 시작한 475노선 수집은 멈추고 /srv/nextroute/tago-watch/day-20261221-first475-1205 로 옮김(약 3분치)
+- 한계: 저녁 늦은 조(s5, s6, 우선순위 낮은 노선)는 운행이 적어 3회 이상 지나감을 못 채울 수 있음. 노선마다 2시간만 봄
+- 12-22 05:00 타이머(475노선)는 아직 남아 있음
+- 사용자 결정(12-21 12:10): 12-22 05:00 수집은 오늘 모자란 노선만. 모자람 = 버스 2대 미만 또는 운행 3회 미만(운행 = 차량별 30분 넘게 끊기면 새 운행, 오류 행 제외). VPS tools/tago-gps-day/shortfall_1221.py, 타이머 tago-shortfall-20261222 (12-22 00:05) 가 targets-20261222.tsv 를 덮어씀, 로그 /srv/nextroute/tago-watch/shortfall-20261222.log. 원래 475 목록은 targets-20261222-top475-backup.tsv
+- 시험(12:10, s1 2분치): 1,474 중 충분 170, 모자람 1,304 → 스크립트 동작 확인. 노선 수가 적으면 노선당 호출 간격이 짧아질 뿐 하루 총량은 같음(약 8.5만)
+
+### 검증 (12-21 1조 결과, 12:08~14:09, 14:12 확인)
+- run.log: 246노선, 13,038회, 오류 608(4.7%), 429 0, 1.81회/초, 54바퀴(노선당 약 2.2분 간격), p50 0.81s p90 3.91s, stop=end
+- 위치 110,015행. 오류 = 세션 부족(resultCode 99, 30/30) 605, TimeoutError 3
+- 판정 가능(버스 2대+ 운행 3회+) 227, 모자람 2(KJB), 자료 없음 17(KUB 11, YCB 2, JJB 2, MPB 1, GRB 1). 버스 10대+ 139노선, 운행 10회+ 165노선
+- 앱 api, worker, worker2 TAGO 429 0. 2조 14:10:00 정상 시작
+- 낮 시간 지연이 시험 때(p50 약 2s)보다 짧아 속도가 1.25 → 1.81 로 오름. 동시 3개 제한은 그대로
+
+### 검증 (12-21 17:13 현황)
+- s2(14:10~16:07): 10,612회, 오류 760(7.2%), 429 0, 1.51회/초, 44바퀴, p50 1.36s p90 4.81s. 위치 61,322행(우선순위 낮아 노선당 버스가 적음)
+- s3 16:08 시작, 17:13 기준 21,443행 오류 404. s4~s6, 00:05 모자람 목록, 05:00 재수집 타이머 대기 정상. 앱 TAGO 429 0
+- shortfall_1221.py 기준(좌표 빈 행 제외) 1,474 중 판정 가능 621, 모자람 853(아직 안 돈 s4~s6 포함), 자료 없음 808
+- 🔴 함정: 1조 자료 없음 17 중 KUB 11 은 차량 번호는 오는데 좌표가 빈 행. 좌표를 빼지 않고 세면 자료 있음으로 잘못 나옴. 판정은 shortfall_1221.py(좌표 빈 행 제외)로만 함
+
+### 검증 (12-21 1~3조 자료로 새 규칙 실행, 18:10)
+- 자료: s1~s3 pos.jsonl(12:08~18:05, 738노선) → scratchpad d1221/pos1221-part.jsonl 214,500행. 피드 = 로컬 FEED(tagofix-tagonew)
+- 결과: 측정 644노선, 검사 403, 벗어남 182노선 245곳(선 틀림 138, 정류장 바뀜 48, 갈래 10, GPS 이상 16), 경유점 129노선 202행. 245곳 중 124곳이 딱 3회(최소)
+- 정답 목록 대조(같은 노선, 독립된 날, 12-13 피드 old1213 으로): wrong 26곳 중 17 다시 잡힘, notWrong 64곳 중 1곳만 잘못 잡힘, 목록 밖 새 지점 2
+- 새 도시 표본 6곳 지도 확인(offline-gps-1221.html): 세종 오송역(SJB293000342), 울산 서생교량(USB195000211) = 실제 오류로 보임. 창원 CWB379001600, CWB379060000 = 덕동공영차고지 안(노선 중간 회차지) → 잘못 잡음. 창원 CWB379007200 가포(3대 3점), 대전 DJB30300100 정류장 바뀜(점 1개) = 판단 보류
+- 🔴 함정: 노선 중간의 차고지 회차(덕동공영차고지 ord 55/56)는 종점 필터(양 끝 1정류장)에 안 걸림. 대기 10분 미만이면 layover 도 안 걸림
+### 좌표
+- 지도 ~/.local/share/nextroute-h3-map/offline-gps-1221.html (245곳), 만든 스크립트 scratchpad d1221/buildmap.py
+
+### 확정 (회차 지점 안 돌기 빼기, 사용자 승인 "시험" 12-21 18:12)
+- gps_cells.TURN_AREA_M = 150: 회차 지점(_turns)에서 10분 미만 머문 위치 중 정류장에서 50~150m 는 빼고 why["turnaround"] 로 셈. 50m 안은 남김(선이 정류장을 놓친 경우), 150m 밖도 남김(다른 길)
+- 정답 시험(12-13): 0, 100, 150m 모두 wrong 31/33, notWrong 4/124 로 같음. 200m 부터 청주 503 을 놓침(30/33) → 150 으로 정함. 정답 목록의 잘못 잡은 4곳(창원 106, 107, 109)은 이 필터로 안 빠짐(회차 지점이 아님)
+- 오늘 자료(12-21 s1~s3): 182 → 174노선, 245 → 237곳. 빠진 8곳을 지도로 전부 봄: 창원 덕동공영차고지 2노선(1600, 60000) + 7300, 불모산종점(1160), 진천종합터미널(CJB 95), 광주 월드컵경기장(KJB138, 139), 울산 농소공영차고지(USB 393). 모두 터미널, 차고지 안 돌기라 노선 오류 아님
+### 검증
+- python -m unittest discover (h3 venv): 291개 중 실패 2(SubwayTable, 기존 무관). 새 테스트 test_turning_inside_a_depot_is_dropped 통과. 커밋 안 함
+- 지도 offline-gps-1221.html 을 새 규칙 결과(237곳)로 다시 만듦
+
+### 확정 (운행 끝난 버스 빼기, 사용자 "규칙을 변경해야" 12-21 18:50)
+- gps_cells.RUN_END_DROP: 회차 지점(_turns)에서 순번이 멈춘 구간 뒤에 같은 버스가 30분 안에 보이지 않거나 순번이 거꾸로 가면 운행 끝 → 정류장 50m 밖 위치를 why["runEnded"] 로 뺌. 다음 정류장으로 넘어가면 남김(종점 쪽 실제 우회)
+- 근거: 잘못 잡은 4곳(창원 107 불모산종점, 106 경남대, 109 여성회관창원관, 109 대우1차) 중 3곳의 구간이 전부 "다음 순번 없음, 38~62분 끊김, 순번 거꾸로". 틀림 지점의 회차 구간(청주 503, 115, 창원 110 대부분)은 다음 순번으로 넘어감
+- 정답 시험: wrong 31/33 그대로, notWrong 4 → 1(남은 것 = 106 경남대 쪽, 마산남부시외버스터미널로 들어감). 지도 ~/.local/share/nextroute-h3-map/false-hits-4.html
+- 오늘 자료: 174 → 169노선. 빠진 5곳 지도로 봄 = 청주 양청고등학교종점, 창원역, 불모산종점, 마산남부시외버스터미널, 광주 도용리 회차 뒤 큰길. 모두 운행 끝난 뒤 움직임으로 보임. 새로 생긴 곳 0
+### 함정
+- 테스트에서 정류장 좌표와 똑같은 위치를 쓰면 stopCoordinate(2m)로 먼저 빠짐 → 테스트 점은 정류장에서 몇 m 띄움
+- Counter 에 0 을 더해도 키가 생김 → 뺀 게 있을 때만 셈
+### 검증
+- unittest: h3 venv 292개 실패 2, 시스템 python 292개 실패 2 건너뜀 16. 실패 2 = SubwayTable(기존 무관). 새 테스트 test_a_run_that_ends_at_the_turnaround_is_dropped, 기존 두 테스트는 "뒤에 다음 정류장으로 넘어감" 점을 더해 뜻을 유지
+
+### 검증 (12-21 1~4조 자료로 다시 실행, 19:08, 4조는 18:06~19:08 1시간치)
+- 자료 235,432행(scratchpad d1221/pos1221-s1to4.jsonl). 규칙 = runEnded, turnaround 포함 지금 코드
+- 측정 824노선, 검사 448, 벗어남 188노선 252곳(선 틀림 155, 정류장 바뀜 66, GPS 이상 22, 갈래 9), 경유점 128노선 198행. 딱 3회인 곳 41
+- ~~245곳 중 124곳이 딱 3회(최소)~~ 틀림: 운행 횟수가 없는 정류장 바뀜 등을 0으로 세어 3회 이하 칸에 넣었음. 다시 센 값은 위 41곳(252곳 기준)
+- 정답 목록 대조(지금 피드 기준): 정상 96곳(노선 측정됨) 중 잘못 잡음 0, 틀림 29곳 중 16곳 다시 잡힘(지금 피드는 12-14 tagofix 로 일부 고쳐진 상태라 낮게 나옴)
+- 지도 ~/.local/share/nextroute-h3-map/offline-gps-1221-s1to4.html (252곳)
+
+### 검증 (H3 대신 거리로 묶기, 12-21 19:15, 사용자 요청)
+- off_spots 의 "H3 칸 + 3칸 이웃" 묶기를 "50m 밖 점끼리 거리 N m 안이면 한 곳(단일 연결)"으로 바꿔 시험(scratchpad an/evdist.py, an/dtoday.py). 판정(2대, 3회)은 그대로
+- 정답(12-13): H3, 100, 150, 200, 300m 모두 wrong 31/33, small 3/3, undecided 3/6, notWrong 1/124 로 같음. 놓친 곳, 잘못 잡은 곳도 같은 지점. 곳 수만 다름(H3 30, 100~200m 40~41, 300m 32)
+- 오늘 자료(s1~s4): H3 188노선 252곳, 거리 300m 186노선 261곳(H3 에만 있는 노선 2), 거리 200m 177노선 269곳(H3 에만 11, 예: 창원 가포 CWB379007200 3대 3점). 거리로만 잡힌 노선 0
+- 해석: res 10 칸 3칸 이웃은 중심 거리로 최대 약 340m 까지 묶음 → 거리 300m 묶기와 거의 같음. H3 는 판정에 기여하지 않고 묶는 반경만 정함. 반경이 넓을수록 흩어진 점을 모아 3회를 채우는 곳이 늘어남(근거 약한 쪽)
+
+### 검증 (12-21 하루치로 경유점 수정 1차, 12-22 02:10, 사용자 "지금까지 수집한 걸로 수정 시작해")
+- 자료: day-20261221-s1~s6 pos.jsonl 303,116행 → scratchpad d1221/pos1221-all.jsonl. 6조 합계 81,530호출, 앱 429 0. 12-22 00:05 모자람 판정: 1,474 중 충분 1,055, 모자람 419(자료 없음 262 포함) → 12-22 05:00 재수집 대상
+- 비교(현재 운영 피드 tagofix-tagonew, --split-vehicles): 측정 1,104노선, 검사 621, 이탈 250노선(선 틀림 185, 정류장 바뀜 69, 갈래 12, GPS 이상 19), 경유점 171노선 261행
+- 로컬 2l 흉내(scratchpad d1221/fix): 빈 refresh 에 merge_tago_waypoints.py(171노선 shape_only) → make_tago_lines prepare(--feed 운영 피드) → pfaedle(260929-nojeju-osmfix, 1분) → collect → apply_gbis_routes → check_stop_shape_distance(over 0) → compare --require-fixed
+- 결과: 통과 74, 실패 97. 나머지 절반 차량(경유점 안 뽑은 차량, 28,839점)으로 잰 통과 72노선: p99 중앙값 105.2 → 34.3m, 선에서 100m 넘는 점 167 → 56, p90 15.0 → 13.4, p90 이나 p99 가 5m 넘게 나빠진 노선 0. 나머지 절반 확인(heldOut ok)까지 된 34노선: p99 136 → 30m, 100m 넘는 점 100 → 13
+- p90 은 거의 안 움직임: 이탈이 노선 일부(수백 m)라 점의 90% 는 원래 선 위. 이번 수정의 지표는 p99 와 100m 넘는 점 수
+- 실패 97 의 남은 이탈 124곳: 경유점을 넣었는데 pfaedle 이 안 지나감 57(대부분 역 광장, 종점 회차장, 버스 베이: 태화강역 2번 정류소, 대전역동광장, 조선대, 평성종점, 오월드 등), 경유점이 입력에서 빠짐 28(WAYPOINT_DETOUR 1.6배+300m), 경유점 없음 26(정류장 바뀜, GPS 이상, 갈래), 지나가는데 남음 13
+- 시험: WAYPOINT_DETOUR 를 4.0배+1500m 로 풀면(scratchpad 사본, 저장소 코드는 안 바꿈) 통과 84(+10: 부산 115-1, 춘천 24, 청주 111, 대전 113, 117, 김해 26, 광주 82, 1002, 세종 221, 여수 23), 새로 깨진 노선 0, 정류장-선 거리 over 0. 나머지 절반으로 잰 통과 82노선: p99 108.4 → 32.4m, 100m 넘는 점 193 → 57, 나빠진 노선 p90 0 p99 0
+- 지도: ~/.local/share/nextroute-h3-map/fix-unfixed-1221.html (실패 노선 남은 124곳, 파랑 옛 선, 빨강 점선 새 선, 보라 경유점)
+### 함정
+- 경유점이 버스 베이나 광장 안(OSM 에 버스 길 없음)이면 pfaedle 이 무시 → 새 선 = 옛 선. 경유점으로는 못 고침(OSM 에 길을 넣거나 판정에서 빼야 함)
+- 운영 피드 route_id 는 BR_TAGO_ 접두사. 스크래치 스크립트에서 빠뜨리면 선을 못 찾음
+
+### 확정 (경유점 조건 완화와 84노선 반영, 사용자 "진행하고" 12-22 18:20)
+- make_tago_lines.WAYPOINT_DETOUR_RATIO 1.6 → 4.0, WAYPOINT_DETOUR_SLACK_M 300 → 1500. 근거: 위 시험에서 +10노선, 새로 깨진 노선 0, 정류장-선 거리 over 0
+- config/otp-national/tago-refresh: 12-21 GPS 로 고쳐진 84노선 경유점 131행 추가(merge_tago_waypoints.py, --new-routes 포함). 결과 waypointRoutes 85(기존 122 포함), shape_only 추가 69, 2m 이 받는 노선 8, 이미 refresh 에 있던 노선 7. pos.jsonl.gz → ../../../data/tago-gps-20261221/pos.jsonl.gz (경유점 노선 GPS 32,975행)
+- 못 고친 87노선은 목록에 넣지 않음. 지도: ~/.local/share/nextroute-h3-map/osm-noroad-1221.html (pfaedle 이 경유점을 안 지나간 59곳)
+### 미결
+- 이미 refresh 에 있던 7노선은 실제 2l 에서 TAGO 정류장으로 매칭됨(내 시험은 피드 정류장 shape_only). 2m 8노선은 --feed-coords. 시험과 결과가 다를 수 있어 --report-only 리허설로 확인해야 함
+- 122 기존 경유점은 새 규칙으로 안 고쳐짐 → 리허설 2l --require-fixed 에서 멈출 가능성(OSM way 5개 개통 필요)
+### 함정
+- 접두사 YSB = 양산, YEB = 여수, GJB = 거제. 12-22 사용자 답변에서 YSB 를 여수로 잘못 적음
+### 검증
+- unittest(h3 venv, runner): 292개 실패 2(SubwayTable, 기존 무관). 커밋 안 함
+
+### 확정 (pfaedle 매칭 묶음 나누기, 122 예외, 사용자 "제안안으로 진행한다" 12-22 19:35)
+- 원인 확인: 정류장, 좌표 입력이 한 글자도 같은 24노선(아산 500번대, 울산 7xx 등)의 pfaedle 선이 같이 매칭한 노선 묶음에 따라 달라짐(최대 300m). 같은 입력을 두 번 돌리면 결과는 같음(결정적) → 묶음을 고정하면 됨
+- make_tago_lines.py: groups 하위 명령, prepare --group, read_groups/group_names/pick_group. refresh 의 rematch.tsv(route_id, group) 에 든 노선은 그 묶음끼리 따로 매칭, base 는 그 전 입력 그대로(묶음이 추가한 shape_only 노선과 묶음 노선의 경유점을 뺌). 뒤 묶음 선이 이김
+- merge_tago_waypoints.py --group: 새 경유점 노선을 rematch.tsv 에 그 이름으로 적음(없으면 예전처럼 한 번에)
+- build_otp_graph.sh: match_lines() 로 2l, 2m 모두 묶음마다 prepare → pfaedle → collect. refresh 의 known-unfixed.tsv 가 있으면 --require-fixed 에 --allow-unfixed 로 넘김
+- compare_tago_gps.py --allow-unfixed TSV: 목록 노선의 실패는 requireFixed.allowed 로 보고하고 exit 0
+- diff_feed_shapes.py: 대상 노선은 운행과 정류장이 같으면 시각(arrival, departure, timepoint)이 달라도 targetTimesChanged 로 보고만 함. 2m 노선과 stops 방식 노선은 시각을 선 길이로 계산해서(광주 89 +313초 등)
+- config/otp-national/tago-refresh: rematch.tsv(84노선, 20261221), known-unfixed.tsv(BSB5200122000, OSM way 5개 공사 중)
+### 검증 (12-22 리허설, 입력 80dd4fdf, 기준 = 같은 입력 + HEAD refresh 설정 + 지금 코드)
+- 리허설: build_otp_graph.sh --from-zip <80dd4fdf> --tago-refresh config/otp-national/tago-refresh --tago-new-routes config/otp-national/tago-new-routes --thresholds … --graph-version rehearsal-gpsfix-20261222 --report-only → exit 0. 2l 묶음 base + 20261221, require-fixed 77노선 실패 0, allowed 122. 2l over 0(6,063운행), 2m over 0(6,672운행), 2m require-fixed 8 실패 0. 게이트 SHAPE_OK 308,756 degraded 0 missing 0
+- diff_feed_shapes(기준 vs 이번): stopsChanged false, 목록 밖 바뀐 노선 0, 목록 안 대상 아닌 노선 선 이동 최대 0.0m, 정류장이나 시각 바뀐 노선 0, 대상 84 선 바뀜, 시각만 바뀐 대상 14 → ok true
+- 묶음 나누기 전에는 같은 비교에서 대상 아닌 24노선 시각 변화, 선 최대 300m 이동이었음
+- unittest(h3 venv): 295개 실패 2(SubwayTable, 기존 무관). 새 테스트 MatchGroupTest 3, allow-unfixed, merge --group, diff targetTimesChanged
+- 리허설 산출 보고서는 scratchpad d1221/fix/loose/reports 로 옮기고 data/otp-national/coverage-index.json 은 백업본으로 되돌림. 커밋 안 함
+
+### 배포 준비 (12-22 20:13)
+- 커밋 e332255a, PR #694 (feat/tago-line-deviation). 그래프 빌드와 교체는 사용자. 빌드 명령은 위 리허설 명령에서 --report-only 를 빼고 TAGO_CELLS_PY 지정
+
+### 확정 (부산 122 에코델타 도로 열기, 사용자 "진행하자" 12-22 20:20)
+- osm-patches.osc 에 modify 5개: w879496575, w1187300291(에코대로, construction=secondary → secondary), w1332434839(에코델타4로 → tertiary), w1016039684(에코델타1로), w1332434824(에코델타7로)(construction 값 없음 → tertiary). node, 다른 태그 그대로
+- 처음엔 TAGO_OSM 전체를 새 pbf 로 바꿈 → 122 고쳐졌지만 부산 1003100, 1408000, 1415000, 천안 24 선 최대 300m, 청주 등 21노선 시각 바뀜(부산과 먼 노선까지 = pfaedle 이 입력 조금만 바뀌어도 동점 결과가 흔들림). 취소
+- 그래서 매칭 묶음마다 도로를 고를 수 있게 함: tago-refresh/group-osm.tsv(group, pbf). 122 만 묶음 eco122 로 새 pbf 를 씀, 나머지는 osmfix 그대로. OTP 거리망(OTP_OSM)은 안 바꿈
+- 함정: 122 를 묶음으로 빼면 base 입력(122 경유점)이 바뀌어 다른 노선이 또 흔들림(최대 18m, 21노선 시각). 가드: 자기 도로를 쓰는 묶음의 노선은 base 에서도 경유점 그대로 둠(make_tago_lines prepare, in_base)
+- known-unfixed.tsv 삭제(122 고쳐짐). pbf 는 data/input(추적 안 함): runner/apply_osm_patches.sh data/input/south-korea-260929-nojeju.osm.pbf config/otp-national/osm-patches.osc data/input/south-korea-260929-nojeju-osmfix-eco.osm.pbf → sha256 fecca548…483c. 없으면 빌드가 이 명령을 알려 주고 멈춤
+- 참고: osm-patches.osc 가 OTP_OSM(osmfix) 만들 때도 쓰이므로 다음에 osmfix 를 다시 만들면 에코델타 도로도 도보, 차량 거리망에 열림
+### 검증 (122 에코델타, 12-22)
+- 리허설 exit 0: 2l require-fixed 77 실패 0(allowed 없음), 2m 8 실패 0, over 0, 게이트 SHAPE_OK 308,756 degraded 0
+- diff_feed_shapes(앞 리허설 final2 vs 이번): 목록 밖 0, 다른 목록 노선 선 0.0m, 정류장 시각 변화 0, 122 만 바뀜, ok true
+- 122 GPS(12-21): n353 p90 8.6→6 p99 205.2→9.7 over100 9→0 dev 3→0 held null
+- unittest 296개 실패 2(SubwayTable, 기존 무관). 새 테스트 test_cli_group_with_own_roads_leaves_base_as_it_was

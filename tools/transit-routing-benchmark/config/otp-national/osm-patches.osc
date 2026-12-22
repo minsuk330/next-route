@@ -9,6 +9,12 @@
     node 11139418710(37.5553350, 126.9692063, 청파로 횡단보도로 이어짐)과 안 붙어 있다.
     그래서 동쪽(역사·광장·1·4호선 출구)에서 서쪽 공항철도 서울 승강장(RS_ACC1_S-1-4201, 서쪽 주차장 통로에 붙음)까지
     OTP 가 남쪽으로 돌아 1,888 m 를 걷게 했다(운영 OTP 2026-10-22, 직선 150 m). 맞이방은 개찰구 밖 공용 통로다.
+
+  modify 에코델타 도로 5개 개통(부산 122, 2026-12-22):
+    에코대로 w879496575, w1187300291(construction=secondary), 에코델타4로 w1332434839(construction=tertiary),
+    에코델타1로 w1016039684, 에코델타7로 w1332434824(construction 값 없음 → tertiary) 가 260929 에서
+    highway=construction 이라 pfaedle 과 OTP 가 못 쓴다. 부산 122 버스 GPS(12-13, 12-21)가 매일 이 길로 다님.
+    construction 태그 값을 highway 로 올리고 다른 태그와 node 는 그대로 둔다(version +1).
 -->
 <osmChange version="0.6" generator="nextroute">
   <create>
@@ -19,4 +25,94 @@
       <tag k="note" v="nextroute #495: 서울역 맞이방 서쪽 계단 끝과 청파로 쪽 보도 2.8 m 이음"/>
     </way>
   </create>
+  <modify>
+    <way id="879496575" version="8">
+      <nd ref="12327022777"/>
+      <nd ref="13290737564"/>
+      <nd ref="9371819714"/>
+      <nd ref="9371819716"/>
+      <nd ref="12327022872"/>
+      <nd ref="11025542538"/>
+      <nd ref="12327022613"/>
+      <nd ref="8181537142"/>
+      <tag k="highway" v="secondary"/>
+      <tag k="name" v="에코대로"/>
+      <tag k="name:en" v="Eco-daero"/>
+      <tag k="name:ko" v="에코대로"/>
+      <tag k="name:ko-Latn" v="Ekodaero"/>
+      <tag k="note" v="nextroute: 개통(2026-12 버스 GPS 로 확인), Geofabrik 260929 는 construction"/>
+      <tag k="oneway" v="yes"/>
+    </way>
+    <way id="1016039684" version="5">
+      <nd ref="436871543"/>
+      <nd ref="14072868960"/>
+      <nd ref="12327022863"/>
+      <nd ref="14072868961"/>
+      <nd ref="12327022612"/>
+      <nd ref="12327022861"/>
+      <nd ref="12327022860"/>
+      <nd ref="12327022859"/>
+      <nd ref="12327022858"/>
+      <nd ref="13290737596"/>
+      <nd ref="12327022857"/>
+      <nd ref="12327022856"/>
+      <nd ref="13290737597"/>
+      <nd ref="12327022855"/>
+      <nd ref="13290737598"/>
+      <nd ref="12327022854"/>
+      <nd ref="12327022853"/>
+      <nd ref="12327022852"/>
+      <nd ref="12327022851"/>
+      <nd ref="12327022850"/>
+      <nd ref="9371819678"/>
+      <nd ref="9371819679"/>
+      <nd ref="9371819680"/>
+      <nd ref="9371819681"/>
+      <nd ref="9371819682"/>
+      <nd ref="9371819683"/>
+      <nd ref="9371819694"/>
+      <nd ref="9371819684"/>
+      <nd ref="9371819685"/>
+      <nd ref="9371819686"/>
+      <nd ref="9371819687"/>
+      <tag k="highway" v="tertiary"/>
+      <tag k="name" v="에코델타1로"/>
+      <tag k="note" v="nextroute: 개통(2026-12 버스 GPS 로 확인), Geofabrik 260929 는 construction"/>
+    </way>
+    <way id="1187300291" version="5">
+      <nd ref="11025542539"/>
+      <nd ref="12327022614"/>
+      <nd ref="11025542540"/>
+      <nd ref="12327022757"/>
+      <nd ref="11025542541"/>
+      <nd ref="12328349952"/>
+      <nd ref="12327022947"/>
+      <tag k="highway" v="secondary"/>
+      <tag k="name" v="에코대로"/>
+      <tag k="name:en" v="Eco-daero"/>
+      <tag k="name:ko" v="에코대로"/>
+      <tag k="name:ko-Latn" v="Ekodaero"/>
+      <tag k="note" v="nextroute: 개통(2026-12 버스 GPS 로 확인), Geofabrik 260929 는 construction"/>
+      <tag k="oneway" v="yes"/>
+    </way>
+    <way id="1332434824" version="3">
+      <nd ref="12327022611"/>
+      <nd ref="12327022612"/>
+      <nd ref="12327022613"/>
+      <nd ref="12327022614"/>
+      <tag k="highway" v="tertiary"/>
+      <tag k="name" v="에코델타7로"/>
+      <tag k="note" v="nextroute: 개통(2026-12 버스 GPS 로 확인), Geofabrik 260929 는 construction"/>
+    </way>
+    <way id="1332434839" version="4">
+      <nd ref="12327022778"/>
+      <nd ref="12326986865"/>
+      <nd ref="13290737600"/>
+      <nd ref="9371819714"/>
+      <nd ref="12328349952"/>
+      <tag k="highway" v="tertiary"/>
+      <tag k="name" v="에코델타4로"/>
+      <tag k="note" v="nextroute: 개통(2026-12 버스 GPS 로 확인), Geofabrik 260929 는 construction"/>
+    </way>
+  </modify>
 </osmChange>

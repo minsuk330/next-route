@@ -70,6 +70,33 @@ def feed_patterns(zip_path: Path, wanted: set[str]) -> dict[str, list[tuple[str,
     return {b: [(s, *xy[s]) for s in ids if s in xy] for b, ids in best.items()}
 
 
+def read_groups(path: Path) -> dict[str, str]:
+    """rematch.tsv (route_id, group) → route id → group.  Missing file: every route is in "base"."""
+    if not path.exists():
+        return {}
+    out = {}
+    for l in path.read_text(encoding="utf-8").splitlines():
+        c = l.split("\t")
+        if l.strip() and not l.startswith("#") and len(c) > 1 and c[1].strip():
+            out[c[0]] = c[1].strip()
+    return out
+
+
+def group_names(routes: list[str], groups: dict[str, str]) -> list[str]:
+    """"base" first, then the groups that hold a route of this run, in order."""
+    return ["base"] + sorted({groups[r] for r in routes if r in groups})
+
+
+def pick_group(routes: list[str], shape_only: set[str], groups: dict[str, str], group: str) -> list[str]:
+    """Routes one pfaedle run matches.  pfaedle's result for a trip depends on the other trips of
+    the run (2026-12-22: same input, 24 other routes moved up to 300 m when 69 routes joined), so
+    routes added later run apart and "base" keeps the input it had before: every route except the
+    shape_only ones a group added, with no waypoints of a group (applied in main)."""
+    if group == "base":
+        return [r for r in routes if not (r in groups and r in shape_only)]
+    return [r for r in routes if groups.get(r) == group]
+
+
 def read_shape_only(path: Path) -> set[str]:
     out = set()
     for l in path.read_text(encoding="utf-8").splitlines():
@@ -79,8 +106,8 @@ def read_shape_only(path: Path) -> set[str]:
     return out
 
 
-WAYPOINT_DETOUR_RATIO = 1.6   # stop → waypoints → next stop may be at most this × the direct
-WAYPOINT_DETOUR_SLACK_M = 300.0  # distance plus this; else the waypoints belong elsewhere
+WAYPOINT_DETOUR_RATIO = 4.0   # stop → waypoints → next stop may be at most this × the direct
+WAYPOINT_DETOUR_SLACK_M = 1500.0  # distance plus this; else the waypoints belong elsewhere
                                  # (other direction of a loop, wrong occurrence) and are dropped
 
 
@@ -219,12 +246,21 @@ def main() -> int:
     a1.add_argument("--feed", type=Path, help="GTFS zip: shape_only routes take its stops instead of TAGO's")
     a1.add_argument("--waypoints", type=Path, help="compare_tago_gps.py --waypoints-out TSV: GPS points the match must pass")
     a1.add_argument("--feed-coords", type=Path, help="GTFS zip: stops it already has use its coordinates (add_tago_routes.py)")
+    a1.add_argument("--group", help="with rematch.tsv in --source: only this match group (base, or a group name)")
+    a3 = sub.add_parser("groups", help="print the match groups of --source, base first")
+    a3.add_argument("--source", type=Path, required=True)
     a2 = sub.add_parser("collect")
     a2.add_argument("--pfaedle-out", type=Path, required=True)
     a2.add_argument("--lines", type=Path, required=True)
     a = p.parse_args()
+    if a.cmd == "groups":
+        print("\n".join(group_names(read_routes(a.source / "routes.tsv"), read_groups(a.source / "rematch.tsv"))))
+        return 0
     if a.cmd == "prepare":
         routes = read_routes(a.source / "routes.tsv")
+        groups = read_groups(a.source / "rematch.tsv")
+        if a.group:
+            routes = pick_group(routes, read_shape_only(a.source / "routes.tsv"), groups, a.group)
         stations = read_stations(a.source / "stations.tsv", set(routes))
         shape_only = read_shape_only(a.source / "routes.tsv")
         if shape_only:
@@ -234,7 +270,12 @@ def main() -> int:
         moved = use_feed_coords(stations, feed_stop_coords(a.feed_coords)) if a.feed_coords else None
         wrep = None
         if a.waypoints:
-            wps = {k: v for k, v in read_waypoints(a.waypoints).items() if k[0] in set(routes)}
+            # a group with its own roads (group-osm.tsv) re-matches routes that base keeps as they were,
+            # waypoints included; other groups take their routes' waypoints out of base
+            reroad = set(read_groups(a.source / "group-osm.tsv"))
+            in_base = lambda r: r not in groups or groups[r] in reroad  # noqa: E731
+            wps = {k: v for k, v in read_waypoints(a.waypoints).items() if k[0] in set(routes)
+                   and (not a.group or (in_base(k[0]) if a.group == "base" else groups.get(k[0]) == a.group))}
             wrep = insert_waypoints(stations, wps)
         s = prepare(routes, stations, a.out)
         if wrep is not None:

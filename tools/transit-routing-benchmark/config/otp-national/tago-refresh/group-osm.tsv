@@ -1,0 +1,3 @@
+# group	roads (relative to tools/transit-routing-benchmark; runner/apply_osm_patches.sh <south-korea-260929-nojeju.osm.pbf> config/otp-national/osm-patches.osc <out>)
+# eco122: Busan Eco Delta roads (Eco-daero etc.) still highway=construction in 260929; route 122 runs on them daily (GPS 12-13, 12-21)
+eco122	data/input/south-korea-260929-nojeju-osmfix-eco.osm.pbf

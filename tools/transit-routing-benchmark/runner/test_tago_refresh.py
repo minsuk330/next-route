@@ -590,6 +590,64 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(json.loads((tmp / "lines" / "R1.line.json").read_text())["points"], [[36.0, 127.0], [36.0, 127.001]])
 
 
+class MatchGroupTest(unittest.TestCase):
+    def _source(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "routes.tsv").write_text("# h\nOLD\t21\tn\t0\t0\tstops\nFIX\t21\tn\t0\t0\tstops\nADD\t21\t\t0\t0\tshape_only\n")
+        (tmp / "rematch.tsv").write_text("# route_id\tgroup\nFIX\t20261221\nADD\t20261221\nGONE\t20261201\n")
+        return tmp
+
+    def test_groups_listed_base_first_and_only_with_routes(self):
+        src = self._source()
+        g = ml.group_names(ml.read_routes(src / "routes.tsv"), ml.read_groups(src / "rematch.tsv"))
+        self.assertEqual(g, ["base", "20261221"])
+        self.assertEqual(ml.group_names(["OLD"], ml.read_groups(src / "missing.tsv")), ["base"])
+
+    def test_base_keeps_the_routes_it_had_and_groups_take_theirs(self):
+        src = self._source()
+        routes, so, gr = ml.read_routes(src / "routes.tsv"), ml.read_shape_only(src / "routes.tsv"), ml.read_groups(src / "rematch.tsv")
+        self.assertEqual(ml.pick_group(routes, so, gr, "base"), ["OLD", "FIX"])     # FIX was there before: matched as before
+        self.assertEqual(ml.pick_group(routes, so, gr, "20261221"), ["FIX", "ADD"])
+
+    def test_cli_waypoints_go_only_to_their_group(self):
+        import subprocess
+        src = self._source()
+        st = "".join(f"{r}\t21\t{s}\t{i}\tf\t36\t{127 + i / 1000}\t{s}\n" for r in ("OLD", "FIX") for i, s in enumerate("ab", 1))
+        (src / "stations.tsv").write_text(st)
+        (src / "routes.tsv").write_text("# h\nOLD\t21\tn\t0\t0\tstops\nFIX\t21\tn\t0\t0\tstops\n")
+        (src / "w.tsv").write_text("# h\nOLD\ta\t1\t1\t36\t127.0015\t2\nFIX\ta\t1\t1\t36\t127.0015\t2\n")
+        here = Path(__file__).resolve().parent
+        for g, want in (("base", {"OLD": 3, "FIX": 2}), ("20261221", {"FIX": 3})):
+            out = src / g
+            p = subprocess.run([sys.executable, str(here / "make_tago_lines.py"), "prepare", "--source", str(src), "--group", g,
+                                "--out", str(out), "--waypoints", str(src / "w.tsv")], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            n = {}
+            for l in (out / "stop_times.txt").read_text().splitlines()[1:]:
+                n[l.split(",")[0]] = n.get(l.split(",")[0], 0) + 1
+            self.assertEqual(n, want)
+
+    def test_cli_group_with_own_roads_leaves_base_as_it_was(self):
+        import subprocess
+        src = self._source()
+        st = "".join(f"{r}\t21\t{s}\t{i}\tf\t36\t{127 + i / 1000}\t{s}\n" for r in ("OLD", "FIX") for i, s in enumerate("ab", 1))
+        (src / "stations.tsv").write_text(st)
+        (src / "routes.tsv").write_text("# h\nOLD\t21\tn\t0\t0\tstops\nFIX\t21\tn\t0\t0\tstops\n")
+        (src / "rematch.tsv").write_text("# route_id\tgroup\nFIX\teco\n")
+        (src / "group-osm.tsv").write_text("# group\troads\neco\tdata/input/eco.osm.pbf\n")
+        (src / "w.tsv").write_text("# h\nOLD\ta\t1\t1\t36\t127.0015\t2\nFIX\ta\t1\t1\t36\t127.0015\t2\n")
+        here = Path(__file__).resolve().parent
+        for g, want in (("base", {"OLD": 3, "FIX": 3}), ("eco", {"FIX": 3})):
+            out = src / g
+            p = subprocess.run([sys.executable, str(here / "make_tago_lines.py"), "prepare", "--source", str(src), "--group", g,
+                                "--out", str(out), "--waypoints", str(src / "w.tsv")], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            n = {}
+            for l in (out / "stop_times.txt").read_text().splitlines()[1:]:
+                n[l.split(",")[0]] = n.get(l.split(",")[0], 0) + 1
+            self.assertEqual(n, want)
+
+
 try:
     import h3  # noqa: F401
     HAS_H3 = True
@@ -638,44 +696,34 @@ LINE = [(35.99, 127.0), (36.04, 127.0)]
 class GpsCellsTest(unittest.TestCase):
     def _segs(self, rows, line=LINE):
         import gps_cells as gc
-        traj = gc.trajectory_cells(rows)
-        return gc.off_segments(traj, gc.line_cells([line]))
+        rows = [r for r in rows if r.get("ord") not in (0, 9)]       # load_gps_rows drops the terminus
+        return gc.off_spots(rows, lambda p: gc.nearest_on([line], (p["lat"], p["lon"]))[0])
 
     def test_buses_on_the_line_make_no_deviation(self):
         rows = [{"t": n * 3600 + k * 30, "v": v, "lat": 35.995 + k * 150 * DLAT_M, "lon": 127.0}
                 for n, v in enumerate("AB") for k in range(25)]
         self.assertEqual(self._segs(rows), [])
 
-    def test_far_apart_fixes_on_a_bend_are_not_joined_across_it(self):
-        # L-shaped road: 1 km north then 1 km east; fixes 700 m before and after the corner,
-        # 60 s apart (990 m): a chord through the inside would be up to ~500 m off the road
-        import gps_cells as gc
-        corner = (36.0 + 1000 * DLAT_M, 127.0)
-        east = (corner[0], 127.0 + 1000 / (111320 * 0.809))
-        line = [(36.0, 127.0), corner, east]
-        rows = []
-        for n, v in enumerate("AB"):
-            rows.append({"t": n * 3600, "v": v, "lat": 36.0 + 300 * DLAT_M, "lon": 127.0})
-            rows.append({"t": n * 3600 + 60, "v": v, "lat": corner[0], "lon": 127.0 + 700 / (111320 * 0.809)})
-        self.assertEqual(self._segs(rows, line), [])
-        old = gc.MAX_GAP_M
-        try:                    # the guard is what keeps it clean
-            gc.MAX_GAP_M = 2000.0
-            self.assertNotEqual(self._segs(rows, line), [])
-        finally:
-            gc.MAX_GAP_M = old
+    def test_the_same_place_again_and_again_is_enough(self):
+        # positions come a minute apart: three buses, one fix each, all in one cell 60 m+ off the line
+        east = 127.0 + 80 / (111320 * 0.809)
+        rows = [{"t": n * 3600, "v": v, "lat": 36.01, "lon": east} for n, v in enumerate("ABC")]
+        self.assertEqual([len(s) for s in self._segs(rows)], [1])
+        near = [{**r, "lon": 127.0 + 40 / (111320 * 0.809)} for r in rows]
+        self.assertEqual(self._segs(near), [])           # within OFF_M
+        self.assertEqual(self._segs([{**r, "v": "A"} for r in rows] + [{**near[0], "v": "B"}]), [])   # one bus of two
 
-    def test_parallel_road_needs_two_passes(self):
-        two = self._segs(_parallel_rows("R", ["A", "B"], 400))
-        self.assertEqual(len(two), 1)
-        self.assertGreaterEqual(len(two[0]), 5)
-        self.assertEqual(self._segs(_parallel_rows("R", ["A"], 400)), [])
+    def test_parallel_road_needs_three_passes(self):
+        three = self._segs(_parallel_rows("R", ["A", "B", "C"], 400))
+        self.assertEqual(len(three), 1)
+        self.assertGreaterEqual(len(three[0]), 5)
+        self.assertEqual(self._segs(_parallel_rows("R", ["A", "B"], 400)), [])
 
     def test_waypoints_are_real_fixes_after_the_last_stop_and_spaced(self):
         import gps_cells as gc
-        rows = _parallel_rows("R", ["A", "B"], 400)
+        rows = _parallel_rows("R", ["A", "B", "C"], 400)
         traj = gc.trajectory_cells(rows)
-        seg = gc.off_segments(traj, gc.line_cells([LINE]))[0]
+        seg = self._segs(rows)[0]
         w = gc.pick_waypoints(seg, rows, traj)
         self.assertTrue(1 <= len(w) <= 3)
         self.assertEqual({(x["after_stop"], x["after_ord"]) for x in w}, {("P", 5)})
@@ -687,20 +735,14 @@ class GpsCellsTest(unittest.TestCase):
         for a, b in zip(w, w[1:]):
             self.assertGreaterEqual(gc.hav((a["lat"], a["lon"]), (b["lat"], b["lon"])), gc.WAYPOINT_SPACING_M)
 
-    def test_city_quality(self):
-        import gps_cells as gc
-        rs = ["CWB1", "CWB2", "CWB3", "CWB4", "BSB1"]
-        self.assertEqual(gc.city_quality(rs, {"CWB1", "CWB2", "CWB3"}), ["CWB"])
-        self.assertEqual(gc.city_quality(rs, {"CWB1", "BSB1"}), [])
-        self.assertEqual(gc.city_quality(["BSB1", "BSB2"], {"BSB1", "BSB2"}), [])   # too few routes
-
     def test_far_deviation_gets_no_waypoints(self):
         import compare_tago_gps as cmp
-        rows = {"R": _parallel_rows("R", ["A", "B"], 1500)}
-        dev, low, wps = cmp.cell_report({"R": [LINE]}, rows)
+        rows = {"R": _parallel_rows("R", ["A", "B", "C"], 1500)}
+        long_line = [LINE[0], (36.05, 127.0)]
+        dev, wps = cmp.cell_report({"R": [long_line]}, rows)
         self.assertTrue(dev["R"] and all(s["far"] for s in dev["R"]))
         self.assertEqual(wps["R"], [])
-        dev, low, wps = cmp.cell_report({"R": [LINE]}, {"R": _parallel_rows("R", ["A", "B"], 400)})
+        dev, wps = cmp.cell_report({"R": [LINE]}, {"R": _parallel_rows("R", ["A", "B", "C"], 400)})
         self.assertFalse(dev["R"][0]["far"])
         self.assertTrue(wps["R"])
 
@@ -708,7 +750,7 @@ class GpsCellsTest(unittest.TestCase):
         import subprocess
         tmp = Path(tempfile.mkdtemp())
         here = Path(__file__).resolve().parent
-        (tmp / "pos.jsonl").write_text("\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B"], 400)) + "\n")
+        (tmp / "pos.jsonl").write_text("\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B", "C"], 400)) + "\n")
         dlon = 400 / (111320 * 0.809)
         fixed = [(35.99, 127.0), (36.005, 127.0), (36.005, 127.0 + dlon), (36.0175, 127.0 + dlon),
                  (36.0175, 127.0), (36.04, 127.0)]
@@ -727,6 +769,12 @@ class GpsCellsTest(unittest.TestCase):
         bad = run("--feed", f"old={new}", "--feed", f"new={old}", "--require-fixed", str(tmp / "w.tsv"))
         self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
         self.assertIn('"route": "R"', bad.stdout)
+        (tmp / "known.tsv").write_text("# route_id\treason\nR\troad missing in OSM\n")
+        known = run("--feed", f"old={new}", "--feed", f"new={old}", "--require-fixed", str(tmp / "w.tsv"),
+                    "--allow-unfixed", str(tmp / "known.tsv"))
+        self.assertEqual(known.returncode, 0, known.stdout + known.stderr)
+        rf = json.loads(known.stdout.strip().splitlines()[-1])["requireFixed"]
+        self.assertEqual((rf["failed"], [f["route"] for f in rf["allowed"]]), ([], ["R"]))
 
 
 class CompareWithoutCellsTest(unittest.TestCase):
@@ -734,7 +782,7 @@ class CompareWithoutCellsTest(unittest.TestCase):
         import subprocess
         tmp = Path(tempfile.mkdtemp())
         here = Path(__file__).resolve().parent
-        (tmp / "pos.jsonl").write_text("\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B"], 400)) + "\n")
+        (tmp / "pos.jsonl").write_text("\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B", "C"], 400)) + "\n")
         feed = _feed_zip(tmp / "f.zip", {"R": LINE})
         p = subprocess.run([sys.executable, str(here / "compare_tago_gps.py"), "--feed", f"x={feed}",
                             "--gps", str(tmp / "pos.jsonl"), "--report", str(tmp / "r.json")],
@@ -747,7 +795,7 @@ class CompareWithoutCellsTest(unittest.TestCase):
         import compare_tago_gps as cmp
         import gzip
         tmp = Path(tempfile.mkdtemp())
-        text = "\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B"], 400)) + "\n"
+        text = "\n".join(json.dumps(r) for r in _parallel_rows("R", ["A", "B", "C"], 400)) + "\n"
         (tmp / "pos.jsonl").write_text(text)
         with gzip.open(tmp / "pos.jsonl.gz", "wt", encoding="utf-8") as f:
             f.write(text)
