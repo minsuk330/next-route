@@ -627,6 +627,26 @@ class MatchGroupTest(unittest.TestCase):
                 n[l.split(",")[0]] = n.get(l.split(",")[0], 0) + 1
             self.assertEqual(n, want)
 
+    def test_cli_group_with_own_roads_leaves_base_as_it_was(self):
+        import subprocess
+        src = self._source()
+        st = "".join(f"{r}\t21\t{s}\t{i}\tf\t36\t{127 + i / 1000}\t{s}\n" for r in ("OLD", "FIX") for i, s in enumerate("ab", 1))
+        (src / "stations.tsv").write_text(st)
+        (src / "routes.tsv").write_text("# h\nOLD\t21\tn\t0\t0\tstops\nFIX\t21\tn\t0\t0\tstops\n")
+        (src / "rematch.tsv").write_text("# route_id\tgroup\nFIX\teco\n")
+        (src / "group-osm.tsv").write_text("# group\troads\neco\tdata/input/eco.osm.pbf\n")
+        (src / "w.tsv").write_text("# h\nOLD\ta\t1\t1\t36\t127.0015\t2\nFIX\ta\t1\t1\t36\t127.0015\t2\n")
+        here = Path(__file__).resolve().parent
+        for g, want in (("base", {"OLD": 3, "FIX": 3}), ("eco", {"FIX": 3})):
+            out = src / g
+            p = subprocess.run([sys.executable, str(here / "make_tago_lines.py"), "prepare", "--source", str(src), "--group", g,
+                                "--out", str(out), "--waypoints", str(src / "w.tsv")], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            n = {}
+            for l in (out / "stop_times.txt").read_text().splitlines()[1:]:
+                n[l.split(",")[0]] = n.get(l.split(",")[0], 0) + 1
+            self.assertEqual(n, want)
+
 
 try:
     import h3  # noqa: F401

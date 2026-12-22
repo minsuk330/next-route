@@ -270,8 +270,12 @@ def main() -> int:
         moved = use_feed_coords(stations, feed_stop_coords(a.feed_coords)) if a.feed_coords else None
         wrep = None
         if a.waypoints:
+            # a group with its own roads (group-osm.tsv) re-matches routes that base keeps as they were,
+            # waypoints included; other groups take their routes' waypoints out of base
+            reroad = set(read_groups(a.source / "group-osm.tsv"))
+            in_base = lambda r: r not in groups or groups[r] in reroad  # noqa: E731
             wps = {k: v for k, v in read_waypoints(a.waypoints).items() if k[0] in set(routes)
-                   and (not a.group or (a.group == "base") == (k[0] not in groups))}
+                   and (not a.group or (in_base(k[0]) if a.group == "base" else groups.get(k[0]) == a.group))}
             wrep = insert_waypoints(stations, wps)
         s = prepare(routes, stations, a.out)
         if wrep is not None:

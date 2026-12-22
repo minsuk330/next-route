@@ -7831,3 +7831,19 @@ H3 res 11 pass 3 cells 8 | 122 False False fixed False | 그외 1 창원 1
 - 묶음 나누기 전에는 같은 비교에서 대상 아닌 24노선 시각 변화, 선 최대 300m 이동이었음
 - unittest(h3 venv): 295개 실패 2(SubwayTable, 기존 무관). 새 테스트 MatchGroupTest 3, allow-unfixed, merge --group, diff targetTimesChanged
 - 리허설 산출 보고서는 scratchpad d1221/fix/loose/reports 로 옮기고 data/otp-national/coverage-index.json 은 백업본으로 되돌림. 커밋 안 함
+
+### 배포 준비 (12-22 20:13)
+- 커밋 e332255a, PR #694 (feat/tago-line-deviation). 그래프 빌드와 교체는 사용자. 빌드 명령은 위 리허설 명령에서 --report-only 를 빼고 TAGO_CELLS_PY 지정
+
+### 확정 (부산 122 에코델타 도로 열기, 사용자 "진행하자" 12-22 20:20)
+- osm-patches.osc 에 modify 5개: w879496575, w1187300291(에코대로, construction=secondary → secondary), w1332434839(에코델타4로 → tertiary), w1016039684(에코델타1로), w1332434824(에코델타7로)(construction 값 없음 → tertiary). node, 다른 태그 그대로
+- 처음엔 TAGO_OSM 전체를 새 pbf 로 바꿈 → 122 고쳐졌지만 부산 1003100, 1408000, 1415000, 천안 24 선 최대 300m, 청주 등 21노선 시각 바뀜(부산과 먼 노선까지 = pfaedle 이 입력 조금만 바뀌어도 동점 결과가 흔들림). 취소
+- 그래서 매칭 묶음마다 도로를 고를 수 있게 함: tago-refresh/group-osm.tsv(group, pbf). 122 만 묶음 eco122 로 새 pbf 를 씀, 나머지는 osmfix 그대로. OTP 거리망(OTP_OSM)은 안 바꿈
+- 함정: 122 를 묶음으로 빼면 base 입력(122 경유점)이 바뀌어 다른 노선이 또 흔들림(최대 18m, 21노선 시각). 가드: 자기 도로를 쓰는 묶음의 노선은 base 에서도 경유점 그대로 둠(make_tago_lines prepare, in_base)
+- known-unfixed.tsv 삭제(122 고쳐짐). pbf 는 data/input(추적 안 함): runner/apply_osm_patches.sh data/input/south-korea-260929-nojeju.osm.pbf config/otp-national/osm-patches.osc data/input/south-korea-260929-nojeju-osmfix-eco.osm.pbf → sha256 fecca548…483c. 없으면 빌드가 이 명령을 알려 주고 멈춤
+- 참고: osm-patches.osc 가 OTP_OSM(osmfix) 만들 때도 쓰이므로 다음에 osmfix 를 다시 만들면 에코델타 도로도 도보, 차량 거리망에 열림
+### 검증 (122 에코델타, 12-22)
+- 리허설 exit 0: 2l require-fixed 77 실패 0(allowed 없음), 2m 8 실패 0, over 0, 게이트 SHAPE_OK 308,756 degraded 0
+- diff_feed_shapes(앞 리허설 final2 vs 이번): 목록 밖 0, 다른 목록 노선 선 0.0m, 정류장 시각 변화 0, 122 만 바뀜, ok true
+- 122 GPS(12-21): n353 p90 8.6→6 p99 205.2→9.7 over100 9→0 dev 3→0 held null
+- unittest 296개 실패 2(SubwayTable, 기존 무관). 새 테스트 test_cli_group_with_own_roads_leaves_base_as_it_was

@@ -77,6 +77,8 @@ TAGO_REFRESH=""     # --tago-refresh DIR: step 2l, TAGO regional routes whose st
                     # Lines come from pfaedle on the TAGO station order (make_tago_lines.py), then
                     # apply_gbis_routes.py --provider tago rewrites the listed routes only.
 TAGO_OSM="${TAGO_OSM:-data/input/south-korea-260929-nojeju-osmfix.osm.pbf}"   # step 2l pfaedle input (validated 2026-12-13)
+# a match group may use other roads: <refresh>/group-osm.tsv (group, pbf relative to here), e.g. the Busan Eco Delta
+# roads opened in osm-patches.osc for route 122 only, so the other routes keep the roads they were matched on
 TAGO_CELLS_PY="${TAGO_CELLS_PY:-python3}"   # step 2l waypoint check: a python with h3 (only when DIR has waypoints.tsv)
 TAGO_NEW_ROUTES=""  # --tago-new-routes DIR: step 2m (after 2l), add TAGO routes as new routes with trips built from
                     # first/last bus and headway (add_tago_routes.py). DIR holds routes.tsv (route_id, city, add|replace),
@@ -293,11 +295,17 @@ match_lines() { # $1 = source dir, $2 = lines dir (relative to $HERE), rest = ma
   # one pfaedle run per match group (rematch.tsv): a run's result for a trip depends on the other trips
   # in it, so routes added later run apart and the routes already there keep their lines; later groups win
   local src="$1" lines="$2" g; shift 2
+  local osm
   for g in $(python3 runner/make_tago_lines.py groups --source "$src"); do
     mkdir -p "$lines/$g/gtfs-out"
-    echo "   match group $g"
+    osm="$TAGO_OSM"
+    if [[ -s "$src/group-osm.tsv" ]]; then
+      osm=$(awk -F'\t' -v g="$g" '$1 == g {print $2}' "$src/group-osm.tsv"); osm="${osm:-$TAGO_OSM}"
+    fi
+    [[ -f "$osm" ]] || { echo "match group $g: roads $osm missing (runner/apply_osm_patches.sh <260929 pbf> config/otp-national/osm-patches.osc $osm)" >&2; exit 2; }
+    echo "   match group $g (roads $osm)"
     python3 runner/make_tago_lines.py prepare --source "$src" --group "$g" --out "$lines/$g/gtfs-in" "$@"
-    docker run --rm --platform linux/amd64 -v "$HERE/$lines/$g:/data" -v "$HERE/$TAGO_OSM:/data/roads.osm.pbf:ro" -w /data \
+    docker run --rm --platform linux/amd64 -v "$HERE/$lines/$g:/data" -v "$HERE/$osm:/data/roads.osm.pbf:ro" -w /data \
       "$PFAEDLE_IMAGE" -m bus -x /data/roads.osm.pbf -i /data/gtfs-in -o /data/gtfs-out
     python3 runner/make_tago_lines.py collect --pfaedle-out "$lines/$g/gtfs-out" --lines "$src/lines"
   done
@@ -469,6 +477,7 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   [[ -s "$TAGO_REFRESH/waypoints.tsv" ]] && cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
   [[ -s "$TAGO_REFRESH/move-stops.tsv" ]] && cp "$TAGO_REFRESH/move-stops.tsv" "$TAGO_SRC/"   # shared stops that follow TAGO (guarded)
   [[ -s "$TAGO_REFRESH/rematch.tsv" ]] && cp "$TAGO_REFRESH/rematch.tsv" "$TAGO_SRC/"         # match groups (make_tago_lines.py --group)
+  [[ -s "$TAGO_REFRESH/group-osm.tsv" ]] && cp "$TAGO_REFRESH/group-osm.tsv" "$TAGO_SRC/"     # roads per match group
   ALLOW_ARGS=()   # waypoint routes known not to be fixed yet (reason in the file): reported, not failed
   [[ -s "$TAGO_REFRESH/known-unfixed.tsv" ]] && ALLOW_ARGS=(--allow-unfixed "$TAGO_REFRESH/known-unfixed.tsv")
   # routes step 2m deletes and rebuilds: their old trips must not pin shared stops in 2l
@@ -529,6 +538,7 @@ if [[ -n "$TAGO_NEW_ROUTES" ]]; then
       "$NEW_SRC/routes.tsv" "$TAGO_REFRESH/waypoints.tsv" > "$NEW_SRC/waypoints.tsv"
     if grep -qv '^#' "$NEW_SRC/waypoints.tsv"; then NEW_WP_ARGS=(--waypoints "$NEW_SRC/waypoints.tsv"); fi
     [[ -s "$TAGO_REFRESH/rematch.tsv" ]] && cp "$TAGO_REFRESH/rematch.tsv" "$NEW_SRC/"
+    [[ -s "$TAGO_REFRESH/group-osm.tsv" ]] && cp "$TAGO_REFRESH/group-osm.tsv" "$NEW_SRC/"
   fi
   match_lines "$NEW_SRC" "$NEW_LINES" --feed-coords "$step_in" ${NEW_WP_ARGS[@]+"${NEW_WP_ARGS[@]}"}
   python3 runner/add_tago_routes.py "$step_in" "$BUILD/tagonew.gtfs.zip" --source "$NEW_SRC" --lines "$NEW_SRC/lines" \
