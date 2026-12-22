@@ -1,16 +1,12 @@
 package watoo.grd.nextroute.infrastructure.adapter.out.persistence.route;
 
 import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import watoo.grd.nextroute.application.route.port.out.SearchPointSnapPort;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -134,27 +130,7 @@ public class PostgisSearchPointSnapAdapter implements SearchPointSnapPort {
         });
     }
 
-    private interface SqlWork<T> {
-        T run(Connection con) throws SQLException;
-    }
-
-    private <T> T withTimeout(Duration timeout, SqlWork<T> work) {
-        return jdbcTemplate.execute((ConnectionCallback<T>) con -> {
-            boolean auto = con.getAutoCommit();
-            con.setAutoCommit(false);
-            try {
-                try (Statement st = con.createStatement()) {
-                    st.execute("SET LOCAL statement_timeout = " + Math.max(1, timeout.toMillis()));
-                }
-                T result = work.run(con);
-                con.commit();
-                return result;
-            } catch (SQLException | RuntimeException e) {
-                con.rollback();
-                throw e;
-            } finally {
-                con.setAutoCommit(auto);
-            }
-        });
+    private <T> T withTimeout(Duration timeout, StatementTimeouts.SqlWork<T> work) {
+        return StatementTimeouts.withTimeout(jdbcTemplate, timeout, work);
     }
 }

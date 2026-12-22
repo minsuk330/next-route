@@ -10,6 +10,8 @@ import java.util.List;
  * @param graphVersion    OTP graph 버전. ODsay 는 {@link #ODSAY_NO_GRAPH} sentinel
  * @param mappingVersion  ID 매핑 artifact 버전(P2-D). 없으면 null
  * @param geometryVersion 형상 버전(P3). 없으면 null
+ * @param destinationStationSnapped 어댑터가 도착을 역(stopLocation)으로 보내 찾았는가(dest-access-point). 그러면 마지막 도보는
+ *                                  역 출구에서 끝나 도착 출입구로 다시 그리지 않는다. 매퍼는 모르고(false) 어댑터가 덧씌운다
  */
 public record RoutingResult(
         RoutingProvider provider,
@@ -20,7 +22,8 @@ public record RoutingResult(
         String geometryVersion,
         Instant departureAt,
         List<String> warnings,
-        List<RoutingItinerary> itineraries
+        List<RoutingItinerary> itineraries,
+        boolean destinationStationSnapped
 ) implements RoutingOutcome {
 
     /** ODsay 는 graphVersion 이 없음을 명시하는 provider 별 sentinel(OTP 버전과 혼용 금지). */
@@ -31,6 +34,14 @@ public record RoutingResult(
         itineraries = itineraries == null ? List.of() : List.copyOf(itineraries);
     }
 
+    /** 역 스냅 여부를 모르는 원천(매퍼, ODsay, 테스트)용 하위호환 생성자. false 가 곧 옛 동작이다. */
+    public RoutingResult(RoutingProvider provider, String schemaVersion, String networkDataVersion, String graphVersion,
+                         String mappingVersion, String geometryVersion, Instant departureAt, List<String> warnings,
+                         List<RoutingItinerary> itineraries) {
+        this(provider, schemaVersion, networkDataVersion, graphVersion, mappingVersion, geometryVersion, departureAt,
+                warnings, itineraries, false);
+    }
+
     @Override
     public boolean success() {
         return true;
@@ -38,6 +49,12 @@ public record RoutingResult(
     /** itineraries 만 바꾼 복사본(나머지 필드 보존). */
     public RoutingResult withItineraries(java.util.List<RoutingItinerary> newItineraries) {
         return new RoutingResult(provider, schemaVersion, networkDataVersion, graphVersion, mappingVersion,
-                geometryVersion, departureAt, warnings, newItineraries);
+                geometryVersion, departureAt, warnings, newItineraries, destinationStationSnapped);
+    }
+
+    /** 도착 역 스냅 여부만 바꾼 복사본(나머지 필드 보존). */
+    public RoutingResult withDestinationStationSnapped(boolean snapped) {
+        return new RoutingResult(provider, schemaVersion, networkDataVersion, graphVersion, mappingVersion,
+                geometryVersion, departureAt, warnings, itineraries, snapped);
     }
 }

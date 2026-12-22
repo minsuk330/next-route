@@ -98,6 +98,14 @@ routing:
     search-radius-meters: ${ROUTING_POINT_SNAP_SEARCH_RADIUS_METERS:100}
     timeout-ms: ${ROUTING_POINT_SNAP_TIMEOUT_MS:150}
     verify-tolerance-meters: ${ROUTING_POINT_SNAP_VERIFY_TOLERANCE_METERS:15}
+  # 도착 출입구(docs/plan/dest-access-point). 검색이 끝난 뒤 마지막 도보 구간을 도로명주소 주출입구(V82)까지로 다시 묻는다.
+  # 앱이 endAddress 를 보낼 때만 탄다. juso_entrance 가 비어 있으면 켜도 아무것도 안 바꾼다(NO_ENTRANCE).
+  dest-access:
+    enabled: ${ROUTING_DEST_ACCESS_ENABLED:false}
+    max-entrance-meters: ${ROUTING_DEST_ACCESS_MAX_ENTRANCE_METERS:400}
+    near-meters: ${ROUTING_DEST_ACCESS_NEAR_METERS:15}
+    min-leg-meters: ${ROUTING_DEST_ACCESS_MIN_LEG_METERS:100}
+    timeout-ms: ${ROUTING_DEST_ACCESS_TIMEOUT_MS:300}
 
 odsay:
   api:

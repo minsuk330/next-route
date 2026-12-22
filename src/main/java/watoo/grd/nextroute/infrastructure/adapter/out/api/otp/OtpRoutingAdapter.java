@@ -18,6 +18,7 @@ import watoo.grd.nextroute.application.route.routing.RoutingOutcome;
 import watoo.grd.nextroute.application.route.routing.RoutingPort;
 import watoo.grd.nextroute.application.route.routing.RoutingProvider;
 import watoo.grd.nextroute.application.route.routing.RoutingQuery;
+import watoo.grd.nextroute.application.route.routing.RoutingResult;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -151,7 +152,7 @@ public class OtpRoutingAdapter implements RoutingPort {
         return new Endpoints(
                 location(origin.map(OtpStationResolver.Snap::stationId), q.originLat(), q.originLon()),
                 location(dest.map(OtpStationResolver.Snap::stationId), q.destLat(), q.destLon()),
-                origin.isPresent() || dest.isPresent());
+                origin.isPresent() || dest.isPresent(), dest.isPresent());
     }
 
     private static Map<String, Object> location(Optional<String> station, double lat, double lon) {
@@ -160,7 +161,9 @@ public class OtpRoutingAdapter implements RoutingPort {
                 .orElseGet(() -> Map.of("location", Map.of("coordinate", Map.of("latitude", lat, "longitude", lon))));
     }
 
-    private record Endpoints(Map<String, Object> origin, Map<String, Object> destination, boolean usesStation) {
+    /** @param destinationUsesStation 도착을 역 id 로 보냈는가(dest-access-point: 결과에 실어 도착 출입구를 건너뛰게 한다) */
+    private record Endpoints(Map<String, Object> origin, Map<String, Object> destination, boolean usesStation,
+                             boolean destinationUsesStation) {
     }
 
     private RoutingOutcome searchOnce(RoutingQuery routingQuery, RoutingDeadline deadline, Duration window,
@@ -198,7 +201,12 @@ public class OtpRoutingAdapter implements RoutingPort {
         // 실시간 coverage 배선은 #1 검색 응답이 소비하지 않는다(정적 드롭인). 주행중 재탐색(#2 P2-F)이
         // 소비지점에서 적용한다 → 여기서는 중립 결과를 그대로 반환. OtpLegCoverageResolver 는 #2 용으로 존치.
         // 열차 종류는 여기 한 곳에서 붙인다(subway-express S2) — 본·추가·재탐색 검색이 모두 이 길을 탄다.
-        return classifier.annotate(mapper.map(root, routingQuery.departureAt(), versions));
+        RoutingOutcome mapped = classifier.annotate(mapper.map(root, routingQuery.departureAt(), versions));
+        // 매퍼는 어떤 위치로 물었는지 모른다 — 역으로 보낸 도착이면 여기서 덧씌운다(dest-access-point, VERIFY #1 #8).
+        if (endpoints.destinationUsesStation() && mapped instanceof RoutingResult result) {
+            return result.withDestinationStationSnapped(true);
+        }
+        return mapped;
     }
 
     private String requestBody(RoutingQuery q, Duration window, Endpoints endpoints) {

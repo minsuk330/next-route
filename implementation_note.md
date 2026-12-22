@@ -7519,6 +7519,44 @@ VPS 컨테이너 키로 실호출. 표본 107행(12개 역: 강남·신도림·�
 - Opus 리뷰 6건 반영(12-10): ML 예외는 예산 0 일 때만 PENDING, 예산 안 실패 = MODEL_UNAVAILABLE(장애 때 앱 재조회 폭주 방지). reportStatus 의 PENDING 은 no-op(enrich 가 BUS_REALTIME/TIMEOUT 보고). 앱: boardable=false·음수 대기 = NO_VEHICLE(단건 예측은 탈 차 없으면 가장 이른 차를 돌려줌), 지하철 뒤 첫 버스 = APPROXIMATE, refetch dataUpdatedAt 반영, paused = failed, 채움 갱신이 당겨서 새로고침 startOver 를 지우지 않음.
 
 
+## 2026-12-21 dest-access-point 구현 (워크트리 nextroute-destaccess, 브랜치 feat/dest-access-point, 기준 origin/main 7b3425e4)
+### 확정
+- 작업 0 결론(여정 도착 판정): 서버는 도착을 거리로 판정하지 않는다. 여정 끝은 앱의 "도착했어요" 버튼 → POST /api/journeys/{id}/complete (nextroute-mobile src/features/transit/navigation-screen.tsx:1292, journey-provider.tsx:446) 뿐이고 JourneyProgressService 는 앱이 보낸 진행 요약만 반영한다. 앱 진행 투영(journey-progress.ts projectLocationToJourneyLeg)은 경로선 위 남은 거리라 경로선이 E 에서 끝나면 남은 거리도 E 까지로 맞다. → 판정 반경에 E 와 원래 좌표를 둘 다 넣는 단계는 필요 없음(작업 5 에 추가 안 함)
+- 작업 0 덧: "다른 경로"(same-destination-search.ts journeyDestination)는 마지막 구간 경로선의 마지막 점을 목적지로 다시 찾는다 → 바꾼 뒤엔 E 로 찾는다(endAddress 없이). 뒷길 좌표보다 E 가 낫고, 재탐색 범위 밖 결정(PLAN)과 같은 성질
+- RoadAddress 는 PLAN 의 RoadAddressParser 안 record 대신 application/route/dto/RoadAddress.java 최상위 record: EntranceLookupPort(port.out)가 service 패키지 타입을 import 하지 않게
+- WalkLegPort.walk 에 `Instant when` 인자 추가(PLAN 4장 시그니처에 없음, 2장 "when = 가장 이른 boardAt" 을 넘길 자리). 실패는 Optional 대신 예외: WalkLegTimeoutException = TIMEOUT, 그 밖 RuntimeException = ERROR
+- DestinationAccessService.apply 는 deadline 인자를 받지 않는다: 자기 timeout-ms(300) 하나로 전체 기한. 검색 OTP 예산(otpMs 8s)과 묶으면 본 검색이 예산을 많이 쓴 경우 늘 TIMEOUT 이 된다
+- Applied 에 outcome(지표 값) 칸 추가(테스트, 로그용). anyReplaced 계약은 PLAN 그대로
+- 도보 답이 하나도 없고 오류도 없으면(OTP 가 주출입구까지 길 없음) NO_ENTRANCE 로 센다(PLAN 지표 목록에 따로 없음, ERROR 0 기준을 흐리지 않게)
+- 시간 초과는 전부 아니면 무: 시작점 하나라도 기한 안에 답이 없으면 전부 원래 구간(TIMEOUT). 경로마다 끝점이 섞이지 않게
+- 시작점 A: 직전 구간이 대중교통이면 그 하차 정류장(좌표 + 원천 id, OTP 에는 stopLocation 으로 묻고 ~~GraphQL 오류면 좌표로 다시~~ 취소: 없는 id 는 오류가 아니라 빈 답(아래 함정). 빈 답이거나 GraphQL 오류면 좌표로 다시), 아니면(도보만 일정) 마지막 도보 경로선 첫 점 좌표
+- RouteSearchService 는 @RequiredArgsConstructor(onConstructor_=@Autowired) + 옛 15인자 보조 생성자(DestinationAccessService.disabled()). RouteSearchService 를 직접 만드는 테스트 5개가 그대로 컴파일
+### 함정
+- 시도 줄임말 중 충북, 충남, 경북, 경남은 정식 이름(충청북도 …)의 앞부분이 아니라 PLAN 2장 "접두 일치로 충분" 이 틀림 ← 주소DB 시도 16개(로컬 juso.entrance distinct) / 가드: RoadAddressParser 에 시도 표(줄임, 옛 이름 → 주소DB 이름) 전부 두고 조회는 starts_with(sido, 표 값). 표에 없는 첫 낱말은 시도 검사 안 함
+- "경기 광주시" 와 "광주 서구"(전남광주통합특별시): 첫 낱말 "광주" 만 시도로 본다. "광주시" 는 시군구
+### 좌표
+- 도착 출입구 배선: application/route/service/RouteSearchService.java runOtpSearch (selectCandidates 뒤, toLegacy 앞)
+- 도착 역 스냅 덧씌우기: infrastructure/adapter/out/api/otp/OtpRoutingAdapter.java searchOnce 끝(Endpoints.destinationUsesStation)
+- statement_timeout 헬퍼: infrastructure/adapter/out/persistence/route/StatementTimeouts.java (PostgisSearchPointSnapAdapter 에서 뽑음)
+### 함정 (이어서)
+- OTP 에 없는 stopLocationId 를 주면 GraphQL 오류가 아니라 edges 빈 답 + routingErrors LOCATION_NOT_FOUND ← OTP 2.9 planConnection / 가드: OtpWalkLegAdapter 가 빈 답이어도 좌표로 다시 묻는다(OtpWalkLegAdapterTest stopIdFallsBackToCoordinate)
+- 로컬 앱 기동용 새 DB 에 postgis 를 먼저 깔면 V1__baseline 이 "spatial_ref_sys already exists" ← V1 이 postgis 를 직접 만든다 / 가드: 빈 DB 대신 `CREATE DATABASE destaccess_app TEMPLATE mydatabase`(V80) 로 복제. 복제본엔 V81 이 만드는 osm_walk_way 가 이미 있어 그 표만 복제본에서 지우고 기동 → V81, V82 적용
+- jar 를 로컬에서 띄우면 기본값 없는 `${KEY}` 9개(KAKAO_REST_API_KEY, GONG_API, SEOUL_BUS_USAGE, SEOUL_SUBWAY_MASTER, SEOUL_SUBWAY_ROUTE 등)에 더미가 없으면 SeoulSubwayApiAdapter 생성 실패. 지표 보려면 MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,prometheus
+- 전체 `./gradlew test` 를 env 없이 돌리면 4,453 중 411 실패, 전부 컨텍스트 IT 의 `password authentication failed for user "${POSTGRES_USER}"` — 기존 무관(환경). st-pg, st-redis env + 더미 키로 다시 돌리면 0 실패
+### 미결
+- 합격 11(지연 p95 차 ≤ 100ms): 로컬 + 운영 OTP 터널에서 +179ms 로 넘음. 터널 왕복만 약 195ms(`{ __typename }` 8회 181~215ms, 도보 질의 5회 194~209ms)이고 dest_access 자체 지연 평균 142ms(32회 합 4.54s), 최대 246ms. 운영은 OTP 가 같은 호스트(도보 질의 약 10ms, PLAN 가정 표)라 배포 뒤 `route_search_dest_access_latency` 로 다시 판정해야 함
+- 노원역 → 원터근린공원 운영 OTP 도보가 지금 620m(PLAN 실측 701m 와 다름, 같은 시각 플래그 끔도 620m). 판정(KEPT_SHORTER) 은 같음
+### 검증 (서버 커밋 d4c22fe0 코드 기준, 노트 커밋 전)
+- 적재(작업 1, 로컬 st-pg DB juso_v82): `PSQL=... tools/dest-access/load_juso_entrance.sh /Users/wa/Downloads/202611_위치정보요약DB_전체분` → exit 0, 504초, 파일 16개, 스테이징 6,427,851행, juso_entrance 6,413,256행(좌표 없는 14,595 뺌, 예상과 같음), juso_entrance_source base_month 202611. 적재 중 df 여유 40G
+- `./gradlew compileJava` 성공, `./gradlew compileTestJava` 성공(기존 deprecation 경고만)
+- 합격 1, 2 묶음(전체 실행 결과에서 클래스별): DestinationAccessServiceTest 13, RoadAddressParserTest 11, PostgisEntranceLookupAdapterIT 8, OtpWalkLegAdapterTest 6, RouteSearchServiceDestAccessTest 3, RouteSearchServiceTest 11, RouteSearchServiceOtpWiringTest 38, RouteSearchServicePointSnapTest 3, RemainingRouteSearchService* 19, SearchPointSnapServiceTest 16, RouteSearchControllerBindingTest 4, OtpRoutingAdapterHttpTest 36, PostgisSearchPointSnapAdapterIT 7 → 175개 실패 0
+- 전체: `scratchpad/runfull.sh`(st-pg :55432 DB destaccess_app, st-redis :56379, 더미 키 5개, `./gradlew cleanTest test --continue`) → BUILD SUCCESSFUL 9m 5s, 4,453 중 실패 0, 건너뜀 16
+- 합격 9~11 환경: 운영 이미지 대신 같은 커밋 bootJar(build/libs/nextroute-0.0.1-SNAPSHOT.jar)를 로컬 :18081 로 띄움(PLAN 은 "운영 이미지 로컬 기동"). OTP = 운영 OTP 터널 localhost:18080, DB = destaccess_app(juso_v82 에서 juso_entrance 6,413,256행 복사)
+- 합격 9: 개봉역(37.4945461,126.8591568) → 경인중학교(endAddress "서울특별시 구로구 경인로 301 경인중학교", endCategory "교육,학문>중학교"). 플래그 끔 도보만 929m(12분), 켬 666m(9분). 대중교통 2개도 마지막 도보 307 → 256m. 로그 `[DestAccess] replaced 3/3 (kept 0) entrance=경인중학교 96m from request`, 경로선 끝 (37.49746,126.85384) = E 근처
+- 합격 10: 노원역 → 원터근린공원(endCategory "여행,명소>근린공원", "서울특별시 노원구 동일로214길 21") 끔 620m, 켬 620m 같음. 지표 KEPT_SHORTER 1
+- 합격 11: 서울시청 앞(37.5663,126.9779) → 경인중, 서현초, 신도림중, 온곡중, 잠실중 5 OD, OD 마다 데우기 1 + 5회. 끔 p95 4,149ms(p50 3,339), 켬 p95 4,328ms(p50 3,805) → 차 +179ms, 기준 넘음(위 미결: 터널 왕복). 켬 지표 REPLACED 31, KEPT_SHORTER 1, ERROR 0, TIMEOUT 0
+- 앱(nextroute-mobile-destaccess 6e86931): `npm run test:destination-access` 4 통과, `npm run test:same-destination-search` 7 통과, `npm run typecheck` exit 0, 바꾼 파일 eslint exit 0 (node v22.22.2, node_modules 는 nextroute-mobile 것을 심볼릭 링크)
+
 ## 2026-12-21 tago-line-deviation 조사 (브랜치 feat/tago-line-deviation, 코드 변경 없음)
 ### 확정
 - 사용자 결정: 서울, 경기는 하지 않고 지방만
