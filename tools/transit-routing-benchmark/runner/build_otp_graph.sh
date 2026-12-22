@@ -236,7 +236,9 @@ if [[ -n "$TAGO_REFRESH" ]]; then
     # GPS waypoints (tago_route_watch.sh) re-match lines; the fix is checked on the same GPS with H3 cells
     TAGO_GPS="$TAGO_REFRESH/pos.jsonl"; [[ -s "$TAGO_GPS" ]] || TAGO_GPS="$TAGO_REFRESH/pos.jsonl.gz"
     test -s "$TAGO_GPS" || { echo "--tago-refresh: waypoints.tsv needs pos.jsonl[.gz] (the GPS it came from) in $TAGO_REFRESH" >&2; exit 2; }
-    missing_wp="$(awk -F'\t' 'NR==FNR { if ($0 !~ /^#/) r[$1]=1; next } $0 !~ /^#/ && !($1 in r) { print $1 }' "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/waypoints.tsv" | sort -u | tr '\n' ' ')"
+    # a route step 2m adds (Gwangju, replaced routes) is matched there: its waypoints are fine too
+    WP_LISTS=("$TAGO_REFRESH/routes.tsv"); [[ -n "$TAGO_NEW_ROUTES" ]] && WP_LISTS+=("$TAGO_NEW_ROUTES/routes.tsv")
+    missing_wp="$(cat "${WP_LISTS[@]}" | awk -F'\t' 'NR==FNR { if ($0 !~ /^#/) r[$1]=1; next } $0 !~ /^#/ && !($1 in r) { print $1 }' - "$TAGO_REFRESH/waypoints.tsv" | sort -u | tr '\n' ' ')"
     [[ -z "$missing_wp" ]] || { echo "--tago-refresh: waypoints.tsv routes not in routes.tsv: $missing_wp" >&2; exit 2; }
     "$TAGO_CELLS_PY" -c "import h3" 2>/dev/null || { echo "--tago-refresh: waypoints.tsv needs h3 for $TAGO_CELLS_PY (pip install h3==4.5.1, or TAGO_CELLS_PY=<venv python>)" >&2; exit 2; }
   fi
@@ -286,6 +288,19 @@ PENDING_ZIP=""
 stage_in() {   # $1 = where to zip gtfs-out when no zip holds the current feed; prints the step's input zip
   if [[ -n "$PENDING_ZIP" ]]; then echo "$PENDING_ZIP"; return; fi
   rm -f "$1"; ( cd "$GTFS_OUT" && zip -q -r -X "$HERE/$1" . ); echo "$1"
+}
+match_lines() { # $1 = source dir, $2 = lines dir (relative to $HERE), rest = make_tago_lines.py prepare args
+  # one pfaedle run per match group (rematch.tsv): a run's result for a trip depends on the other trips
+  # in it, so routes added later run apart and the routes already there keep their lines; later groups win
+  local src="$1" lines="$2" g; shift 2
+  for g in $(python3 runner/make_tago_lines.py groups --source "$src"); do
+    mkdir -p "$lines/$g/gtfs-out"
+    echo "   match group $g"
+    python3 runner/make_tago_lines.py prepare --source "$src" --group "$g" --out "$lines/$g/gtfs-in" "$@"
+    docker run --rm --platform linux/amd64 -v "$HERE/$lines/$g:/data" -v "$HERE/$TAGO_OSM:/data/roads.osm.pbf:ro" -w /data \
+      "$PFAEDLE_IMAGE" -m bus -x /data/roads.osm.pbf -i /data/gtfs-in -o /data/gtfs-out
+    python3 runner/make_tago_lines.py collect --pfaedle-out "$lines/$g/gtfs-out" --lines "$src/lines"
+  done
 }
 stage_done() { # $1 = step input, $2 = step output
   [[ "$1" == "$FROM_ZIP" ]] || rm -f "$1"
@@ -453,6 +468,9 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   cp "$TAGO_REFRESH/routes.tsv" "$TAGO_REFRESH/stations.tsv" "$TAGO_SRC/"
   [[ -s "$TAGO_REFRESH/waypoints.tsv" ]] && cp "$TAGO_REFRESH/waypoints.tsv" "$TAGO_SRC/"
   [[ -s "$TAGO_REFRESH/move-stops.tsv" ]] && cp "$TAGO_REFRESH/move-stops.tsv" "$TAGO_SRC/"   # shared stops that follow TAGO (guarded)
+  [[ -s "$TAGO_REFRESH/rematch.tsv" ]] && cp "$TAGO_REFRESH/rematch.tsv" "$TAGO_SRC/"         # match groups (make_tago_lines.py --group)
+  ALLOW_ARGS=()   # waypoint routes known not to be fixed yet (reason in the file): reported, not failed
+  [[ -s "$TAGO_REFRESH/known-unfixed.tsv" ]] && ALLOW_ARGS=(--allow-unfixed "$TAGO_REFRESH/known-unfixed.tsv")
   # routes step 2m deletes and rebuilds: their old trips must not pin shared stops in 2l
   # (only those with a first bus in info.tsv: 2m keeps a replace route it cannot add, e.g. ADB212)
   [[ -n "$TAGO_NEW_ROUTES" ]] && awk -F'\t' 'FILENAME == ARGV[1] { if ($0 !~ /^#/ && $7 != "") ok[$1] = 1; next }
@@ -478,10 +496,7 @@ if [[ -n "$TAGO_REFRESH" ]]; then
   fi
   # shape_only routes keep the feed's stops: their line is matched on those stops (--feed);
   # waypoints (GPS fixes where stops are too far apart to pin the road) go in the pfaedle input only
-  python3 runner/make_tago_lines.py prepare --source "$TAGO_SRC" --feed "$step_in" --out "$TAGO_LINES/gtfs-in" ${WP_ARGS[@]+"${WP_ARGS[@]}"}
-  docker run --rm --platform linux/amd64 -v "$HERE/$TAGO_LINES:/data" -v "$HERE/$TAGO_OSM:/data/roads.osm.pbf:ro" -w /data \
-    "$PFAEDLE_IMAGE" -m bus -x /data/roads.osm.pbf -i /data/gtfs-in -o /data/gtfs-out
-  python3 runner/make_tago_lines.py collect --pfaedle-out "$TAGO_LINES/gtfs-out" --lines "$TAGO_SRC/lines"
+  match_lines "$TAGO_SRC" "$TAGO_LINES" --feed "$step_in" ${WP_ARGS[@]+"${WP_ARGS[@]}"}
   python3 runner/apply_gbis_routes.py "$step_in" "$BUILD/tago.gtfs.zip" --provider tago --source "$TAGO_SRC" \
     --report "$DEPLOY_DIR/tago-refresh-report.json"
   # OTP drops a shape (straight hops) when a stop sits > 150 m off it. The step keeps such trips old and
@@ -490,9 +505,11 @@ if [[ -n "$TAGO_REFRESH" ]]; then
     --fail-over --report "$DEPLOY_DIR/tago-stop-shape-check.json"
   if [[ ${#WP_ARGS[@]} -gt 0 ]]; then
     # every waypoint route must now follow its buses: no H3 deviation left on the new feed and
-    # p90 at most 5 m worse, on the GPS the waypoints came from; else stop (drop the route's rows)
+    # p90 at most 5 m worse, on the GPS the waypoints came from, and the half of the vehicles the
+    # waypoints were not taken from must sit on the new line; else stop (drop the route's rows)
     "$TAGO_CELLS_PY" runner/compare_tago_gps.py --feed old="$step_in" --feed new="$BUILD/tago.gtfs.zip" \
-      --gps "$TAGO_GPS" --cells --require-fixed "$TAGO_SRC/waypoints.tsv" \
+      --gps "$TAGO_GPS" --cells --tago-stops "$TAGO_SRC/stations.tsv" --split-vehicles \
+      --require-fixed "$TAGO_SRC/waypoints.tsv" ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} \
       --report "$DEPLOY_DIR/tago-gps-cells.json"
   fi
   stage_done "$step_in" "$BUILD/tago.gtfs.zip"
@@ -505,15 +522,25 @@ if [[ -n "$TAGO_NEW_ROUTES" ]]; then
   cp "$TAGO_NEW_ROUTES/routes.tsv" "$TAGO_NEW_ROUTES/stations.tsv" "$TAGO_NEW_ROUTES/info.tsv" "$NEW_SRC/"
   [[ -f "$TAGO_NEW_ROUTES/replace-prefix.txt" ]] && cp "$TAGO_NEW_ROUTES/replace-prefix.txt" "$NEW_SRC/"
   # stops the feed has keep their coordinates in 2m, so pfaedle matches through those (--feed-coords)
-  python3 runner/make_tago_lines.py prepare --source "$NEW_SRC" --feed-coords "$step_in" --out "$NEW_LINES/gtfs-in"
-  docker run --rm --platform linux/amd64 -v "$HERE/$NEW_LINES:/data" -v "$HERE/$TAGO_OSM:/data/roads.osm.pbf:ro" -w /data \
-    "$PFAEDLE_IMAGE" -m bus -x /data/roads.osm.pbf -i /data/gtfs-in -o /data/gtfs-out
-  python3 runner/make_tago_lines.py collect --pfaedle-out "$NEW_LINES/gtfs-out" --lines "$NEW_SRC/lines"
+  NEW_WP_ARGS=()
+  if [[ -n "$TAGO_REFRESH" && -s "$TAGO_REFRESH/waypoints.tsv" ]]; then
+    # the rows step 2l left out: waypoints of the routes added here
+    awk -F'\t' 'NR==FNR { if ($0 !~ /^#/) r[$1] = 1; next } /^#/ || ($1 in r)' \
+      "$NEW_SRC/routes.tsv" "$TAGO_REFRESH/waypoints.tsv" > "$NEW_SRC/waypoints.tsv"
+    if grep -qv '^#' "$NEW_SRC/waypoints.tsv"; then NEW_WP_ARGS=(--waypoints "$NEW_SRC/waypoints.tsv"); fi
+    [[ -s "$TAGO_REFRESH/rematch.tsv" ]] && cp "$TAGO_REFRESH/rematch.tsv" "$NEW_SRC/"
+  fi
+  match_lines "$NEW_SRC" "$NEW_LINES" --feed-coords "$step_in" ${NEW_WP_ARGS[@]+"${NEW_WP_ARGS[@]}"}
   python3 runner/add_tago_routes.py "$step_in" "$BUILD/tagonew.gtfs.zip" --source "$NEW_SRC" --lines "$NEW_SRC/lines" \
     --report "$DEPLOY_DIR/tago-new-routes-report.json"
   # no --baseline: a new trip can reuse an old trip id (KJB…_Ord001) and the baseline would hide it
   python3 runner/check_stop_shape_distance.py "$BUILD/tagonew.gtfs.zip" --routes "$NEW_SRC/routes.tsv" \
     --fail-over --report "$DEPLOY_DIR/tago-new-stop-shape-check.json"
+  if [[ ${#NEW_WP_ARGS[@]} -gt 0 ]]; then     # same check as 2l; the input feed has no line for a new id
+    "$TAGO_CELLS_PY" runner/compare_tago_gps.py --feed old="$step_in" --feed new="$BUILD/tagonew.gtfs.zip" \
+      --gps "$TAGO_GPS" --cells --tago-stops "$NEW_SRC/stations.tsv" --split-vehicles \
+      --require-fixed "$NEW_SRC/waypoints.tsv" ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} --report "$DEPLOY_DIR/tago-new-gps-cells.json"
+  fi
   stage_done "$step_in" "$BUILD/tagonew.gtfs.zip"
 fi
 
